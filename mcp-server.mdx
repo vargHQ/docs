@@ -163,6 +163,26 @@ Connect your AI tools to varg.ai for image, video, speech, and music generation 
 
 On the consent screen you also pick **which account this connection works in** — your personal one or a team. Each client you connect keeps its own. See [Which account it works in](#which-account-it-works-in).
 
+### A shorter tool list
+
+The address above lists every tool. If your agent is only there to make and edit media, connect it to this address instead:
+
+```
+https://mcp.varg.ai/mcp/create
+```
+
+It lists nine tools, about a quarter of the size of the full list, so your agent reads less and has fewer look-alikes to pick between:
+
+| To | Tool |
+|------|-------------|
+| Make a picture, a clip, a voiceover, music | `generate_image`, `generate_video`, `generate_speech`, `generate_music` |
+| Finish a video: trim, resize, join, add a voiceover or music, captions | `edit_video` |
+| Collect a clip that is still rendering | `get_job` |
+| Bring in a file from your device | `upload_file_widget` (`upload_file` over stdio) |
+| Price a job or a plan, see what is left | `estimate_cost`, `check_balance` |
+
+Sign-in, account, prices and results are the same as on the full address. `https://mcp.varg.ai/mcp?tools=create` is the same list, and over stdio you set `VARG_MCP_TOOLS=create`. Any model by name, lip sync, upscaling, video analysis, templates, the file library, teams and spend analytics stay on `https://mcp.varg.ai/mcp`.
+
 ## Available tools
 
 ### Generation
