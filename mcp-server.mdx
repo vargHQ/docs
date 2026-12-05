@@ -1,6 +1,6 @@
 ---
 title: "MCP Server"
-description: "Connect Claude, ChatGPT, VS Code, Cursor, and other AI tools to varg.ai"
+description: "Connect Claude, ChatGPT, VS Code, Cursor, Antigravity, and other AI tools to varg.ai"
 icon: "plug"
 ---
 
@@ -142,6 +142,42 @@ Connect your AI tools to varg.ai for image, video, speech, and music generation 
     ```
 
     Cursor will prompt you to authorize on first use.
+  </Tab>
+
+  <Tab title="Antigravity">
+    Antigravity connects with an API key. Its browser sign-in for remote MCP servers registers with varg and then never opens the sign-in page ([a known Antigravity bug](https://github.com/google-antigravity/antigravity-cli/issues/25)), so the OAuth route does not get through.
+
+    <Steps>
+      <Step title="Create an API key">
+        Make one under [API keys](https://varg.ai/devs/keys). It spends your account's credits, like any connection, and you can revoke it there.
+      </Step>
+      <Step title="Add varg to Antigravity">
+        In the agent panel, open **…** → **MCP Servers** → **Manage MCP Servers** → **View raw config** and add the `varg` entry, with your key in place of `YOUR_VARG_API_KEY`:
+
+        ```json
+        {
+          "mcpServers": {
+            "varg": {
+              "serverUrl": "https://mcp.varg.ai/mcp",
+              "headers": {
+                "Authorization": "Bearer YOUR_VARG_API_KEY"
+              }
+            }
+          }
+        }
+        ```
+
+        In the Antigravity app, **Customizations** → **Installed** → **MCP Servers** → **Copy Config File Path** opens the same file. From a terminal:
+
+        ```bash
+        agy mcp add --type http -H "Authorization: Bearer YOUR_VARG_API_KEY" varg https://mcp.varg.ai/mcp
+        ```
+      </Step>
+    </Steps>
+
+    <Info>
+      A key works in any client that can send a header, not only Antigravity: `Authorization: Bearer varg_…` is accepted next to OAuth.
+    </Info>
   </Tab>
 
   <Tab title="npx (local)">
