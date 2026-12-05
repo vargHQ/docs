@@ -192,17 +192,21 @@ Start here. One tool per thing you want, with defaults chosen for you — descri
 | Tool | Description |
 |------|-------------|
 | `generate_image` | An image from a description. Pass `reference_image` to edit an existing one instead |
-| `generate_video` | A video from a prompt, from an image (`from_image`), or from footage (`from_video`). Set `with_audio` for native sound |
+| `generate_video` | A video from a prompt, from an image (`from_image`), or from footage (`from_video`). Set `with_audio` for native sound and `resolution` (`480p`, `720p`, `1080p`, `4k`) for the picture size |
 | `generate_speech` | Text to speech, in any language |
 | `generate_music` | A song with vocals, or an instrumental track with `instrumental: true`. 3 seconds to 10 minutes |
 | `analyze_video` | Watch a video by URL and get a structured report: summary, timeline with timestamps, transcript, on-screen text. $0.05 a run, repeats are cached and free |
 | `search_voices` | Find a voice by name, by metadata, or by describing one (`intent: "warm female narrator"`) |
 
 ```
-generate_video({ prompt: "a fox in snow, cinematic", duration: 5, aspect_ratio: "16:9" })
+generate_video({ prompt: "a fox in snow, cinematic", duration: 5, aspect_ratio: "16:9", resolution: "1080p" })
 ```
 
 Images, speech, and music block until ready. Video returns a `job_id` immediately — pass `wait: true` to block instead.
+
+**Picture size.** Leave `resolution` out and a clip is made at 720p. The price follows the size: on the default model (Seedance 2.5) a 5-second clip cost $0.91 at 480p, $2.12 at 720p and $4.84 at 1080p on 5 December 2026. A model that does not make the size you asked for uses its nearest one, and a model with one fixed size ignores the setting; `warnings` in the result says which happened. `estimate_cost` gives the same note before anything is spent.
+
+**What was made.** A finished result states what the file is, so your agent does not have to guess: `width` and `height` in pixels for an image or a clip, and `duration_seconds` for a clip, a voiceover or a music track.
 
 ### The full catalog
 
@@ -227,7 +231,7 @@ Your assistant calls `list_tools` once, `get_tool` when it needs a model's speci
 
 | Tool | Description |
 |------|-------------|
-| `get_job` | Check a job and collect its result |
+| `get_job` | Check a job and collect its result: the link, the cost, and the size and length that were made |
 | `list_jobs` | List your recent jobs |
 | `cancel_job` | Stop a running job before it spends more credits |
 
@@ -250,7 +254,7 @@ Your assistant calls `list_tools` once, `get_tool` when it needs a model's speci
 | Tool | Description |
 |------|-------------|
 | `list_models` | All models across capabilities, with routes and price estimates |
-| `estimate_cost` | Price a generation **before** running it |
+| `estimate_cost` | Price a generation **before** running it: one request, or every paid step of a plan in one call. It says whether your balance covers it and how many times (`affordable_count`), and charges nothing |
 | `search_presets` | Find voices and other presets. Describe what you want (`intent: "warm female narrator"`) for ranked suggestions |
 | `check_balance` | Remaining credits on the account this connection works in |
 
