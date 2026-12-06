@@ -239,19 +239,23 @@ Start here. One tool per thing you want, with defaults chosen for you — descri
 generate_video({ prompt: "a fox in snow, cinematic", duration: 5, aspect_ratio: "16:9", resolution: "1080p" })
 ```
 
-Images, speech, and music block until ready. Video returns a `job_id` immediately — pass `wait: true` to block instead.
+Images, speech, and music block until ready. A clip on a fast model (Grok Imagine 1.5 Lite: 30 to 40 seconds) usually comes back finished in the same call. A clip on the default model (Seedance 2.5) takes 3 to 6 minutes, so the call returns a `job_id` and `get_job` waits for the result. `wait: true` waits on any model for as long as one call may last (about 45 seconds on the hosted server); `wait: false` returns the `job_id` at once.
+
+**A first clip on free credits.** A 5-second clip on the default model cost $2.12 at 720p on 5 December 2026, more than the $2.00 of free credits a new account starts with. So when you name no model and no size and your balance is those free credits, `generate_video` makes the clip within them instead of refusing it: on the same model at 480p ($0.91 for 5 seconds) when that fits, otherwise on a lower-cost model your balance covers (the highest-priced one that fits). The result says what changed in `warnings`, with the 720p price and your top-up link. A model or a size you name is never changed, and a clip with its own sound (`with_audio`) stays on the same model at 480p. Once you have added money, what it is spent on is your choice: a clip your balance does not cover is refused at no charge, with the top-up link and the models that fit.
+
+**Clip length.** Each model makes its own lengths: Seedance 2.5 from 4 to 30 seconds, Veo 3.1 and its fast and lite versions 4, 6 or 8, Kling 4 from 3 to 30, Grok Imagine 1.5 Lite up to 15. A length the model does not make is refused at no charge, and the refusal lists the lengths it does make.
 
 **Picture size.** Leave `resolution` out and a clip is made at 720p. The price follows the size: on the default model (Seedance 2.5) a 5-second clip cost $0.91 at 480p, $2.12 at 720p and $4.84 at 1080p on 5 December 2026. A model that does not make the size you asked for uses its nearest one, and a model with one fixed size ignores the setting; `warnings` in the result says which happened. `estimate_cost` gives the same note before anything is spent.
 
 **What was made.** A finished result states what the file is, so your agent does not have to guess: `width` and `height` in pixels for an image or a clip, and `duration_seconds` for a clip, a voiceover or a music track.
 
-**A product photo.** It can become two things. `generate_image` with the photo as `reference_image` makes new pictures of the product (another background, a scene, an ad still) for a few cents each. `generate_video` with the photo as `from_image` animates it as it is: the photo is the clip's first frame, so the clip stays in the photo's own scene. For a product video in a new scene your agent makes the still first and animates that. It does the one you asked for and then offers the other; it does not add an image step when all you asked for was the photo animated.
+**A product photo.** It can become two things. `generate_image` with the photo as `reference_image` makes new pictures of the product (another background, a scene, an ad still) for a few cents each. `generate_video` with the photo as `from_image` animates it as it is: the photo is the clip's first frame, so the clip starts in the photo's own scene and the prompt adds motion to it. When you describe a scene for the product (on a beach, on a kitchen counter), your agent makes the still first (the product in that scene, in the clip's shape) and animates that: the still costs a few cents, and you see the look before the clip is paid for. It does not add an image step when all you asked for was the photo animated as it is. After a clip made from your own photo (a file you uploaded, or a link to an image outside varg), the result carries `next`, one sentence your agent passes on with the clip: the same photo can also become new product images. It comes with the started job and again with the finished clip, also when the clip is collected later with `get_job`. A clip made from a still that was generated here carries no such line.
 
 **Shapes.** `generate_image` takes `aspect_ratio` as `1:1`, `4:5` (Instagram feed), `3:4`, `2:3`, `9:16` (Stories, Reels, TikTok), `16:9`, `4:3` or `3:2`, and the default model makes each of them. A model you name that does not make the shape makes its nearest one, and `warnings` in the result says what was made. A clip takes its first frame in the clip's own shape: the default video model crops a square photo to fit a 9:16 clip, so to keep the whole product, make the still in the clip's shape first.
 
 **An image and a video together.** Give `generate_video` both `from_image` and `from_video` and both go to the model as references; neither replaces the other, so say in the prompt what each is for. Seedance 2.5, Seedance 2, Kling 4 and Wan 3 take both. A model that takes one kind refuses the request at no charge and names what it takes.
 
-**Edits.** `edit_video` does one operation per call, and each has inputs it requires: `trim` needs `video` and `end` or `duration`; `resize` needs `video` and `width`, `height` or both; `join` needs `videos` (2 to 12 clips in playing order); `add_audio` needs `video` and `audio` (1 to 4 tracks); `captions` needs `video`. A call without them is refused before anything is started or charged, and the refusal names what is missing.
+**Edits.** `edit_video` does one operation per call, and each has inputs it requires: `trim` needs `video` and `end`, `duration` or a `start` after 0 (with `end` and `duration` both set, `end` is used); `resize` needs `video` and `width`, `height` or both; `join` needs `videos` (2 to 12 clips in playing order); `add_audio` needs `video` and `audio` (1 to 4 tracks); `captions` needs `video`. A call without them is refused before anything is started or charged, and the refusal names what is missing.
 
 ### The full catalog
 
@@ -299,9 +303,11 @@ Your assistant calls `get_tool` with the `tool` and the `model` to read that mod
 | Tool | Description |
 |------|-------------|
 | `list_models` | All models across capabilities, with routes and price estimates |
-| `estimate_cost` | Price a generation **before** running it: one request, or every paid step of a plan in one call. It says whether your balance covers it and how many times (`affordable_count`), and charges nothing |
+| `estimate_cost` | Price a generation **before** running it: one request, or every paid step of a plan in one call. It says whether your balance covers it and how many times (`affordable_count`), and charges nothing. On free credits, for a clip with no model or size named that your balance does not cover, it returns `within_balance`: the 480p size or the lower-cost model `generate_video` then uses, with its price; for a plan, the total with its clips at 480p when that fits |
 | `search_presets` | Find a preset of one `type`: `voice`, `style` (image styles), `avatar` (talking avatars) or `character`. Describe what you want (`intent: "warm female narrator"`) for ranked suggestions |
 | `check_balance` | Remaining credits on the account this connection works in |
+
+**When a price comes first.** Your agent runs a single job directly and tells you what it cost. It prices first when you ask for a price, or when the job is expensive: a batch, or a clip over about $5.
 
 ### Files and folders
 
@@ -314,7 +320,7 @@ Your assistant calls `get_tool` with the `tool` and the `model` to read that mod
 
 **Naming a file.** A file input (`reference_image`, `from_image`, `from_video`, `edit_video`'s `video`) takes a link, a file id, the file's name as it stands in your library, or `"latest"` for the newest file of that kind. When the server chose the file, the result says which one it was (`used_files`).
 
-**Finding a file.** `list_files` takes `kind` (`image`, `video`, `audio`, `upload`, `generated`) and `query`. A query finds a file by its name and a generated file by words of the prompt it was made from; name matches come first. In chat apps `upload_file_widget` opens a file picker, and its result also carries `in_library`, your newest uploads, so a photo that is already there is used without a second upload.
+**Finding a file.** `list_files` takes `kind` (`image`, `video`, `audio`, `upload`, `generated`) and `query`. A query finds a file by its name and a generated file by words of the prompt it was made from; name matches come first. In chat apps `upload_file_widget` opens a file picker, and its result also carries `in_library`, your newest uploads, so a photo that is already there is used without a second upload. In a client that shows no picker, the result's `upload_page` is your library page in the varg app, which has an Upload button: upload the file there, tell your agent, and it uses the newest file.
 
 Folders belong to one account, so `list_workspaces` returns the ones in whichever team the connection works in. A personal folder is not visible from a team connection, and the reverse.
 
