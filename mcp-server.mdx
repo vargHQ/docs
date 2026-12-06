@@ -207,7 +207,7 @@ The address above lists every tool. If your agent is only there to make and edit
 https://mcp.varg.ai/mcp/create
 ```
 
-It lists nine tools, about a quarter of the size of the full list, so your agent reads less and has fewer look-alikes to pick between:
+It lists ten tools, about a third of the size of the full list, so your agent reads less and has fewer look-alikes to pick between:
 
 | To | Tool |
 |------|-------------|
@@ -215,9 +215,10 @@ It lists nine tools, about a quarter of the size of the full list, so your agent
 | Finish a video: trim, resize, join, add a voiceover or music, captions | `edit_video` |
 | Collect a clip that is still rendering | `get_job` |
 | Bring in a file from your device | `upload_file_widget` (`upload_file` over stdio) |
+| Find files that are already in your library | `list_files` |
 | Price a job or a plan, see what is left | `estimate_cost`, `check_balance` |
 
-Sign-in, account, prices and results are the same as on the full address. `https://mcp.varg.ai/mcp?tools=create` is the same list, and over stdio you set `VARG_MCP_TOOLS=create`. Any model by name, lip sync, upscaling, video analysis, templates, the file library, teams and spend analytics stay on `https://mcp.varg.ai/mcp`.
+Sign-in, account, prices and results are the same as on the full address. `https://mcp.varg.ai/mcp?tools=create` is the same list, and over stdio you set `VARG_MCP_TOOLS=create`. Any model by name, lip sync, upscaling, video analysis, templates, teams and spend analytics stay on `https://mcp.varg.ai/mcp`.
 
 ## Available tools
 
@@ -227,8 +228,8 @@ Start here. One tool per thing you want, with defaults chosen for you — descri
 
 | Tool | Description |
 |------|-------------|
-| `generate_image` | An image from a description. Pass `reference_image` to edit an existing one instead |
-| `generate_video` | A video from a prompt, from an image (`from_image`), or from footage (`from_video`). Set `with_audio` for native sound and `resolution` (`480p`, `720p`, `1080p`, `4k`) for the picture size |
+| `generate_image` | An image from a description. Pass `reference_image` to make a new image from an existing one: a product photo on another background, in a scene, or as an ad still. `aspect_ratio` sets the shape, from 1:1 and 4:5 to 9:16 and 16:9 |
+| `generate_video` | A video from a prompt, from an image (`from_image`, the clip's first frame), or from footage (`from_video`). Set `with_audio` for native sound and `resolution` (`480p`, `720p`, `1080p`, `4k`) for the picture size |
 | `generate_speech` | Text to speech, in any language |
 | `generate_music` | A song with vocals, or an instrumental track with `instrumental: true`. 3 seconds to 10 minutes |
 | `analyze_video` | Watch a video by URL and get a structured report: summary, timeline with timestamps, transcript, on-screen text. $0.05 a run, repeats are cached and free |
@@ -243,6 +244,14 @@ Images, speech, and music block until ready. Video returns a `job_id` immediatel
 **Picture size.** Leave `resolution` out and a clip is made at 720p. The price follows the size: on the default model (Seedance 2.5) a 5-second clip cost $0.91 at 480p, $2.12 at 720p and $4.84 at 1080p on 5 December 2026. A model that does not make the size you asked for uses its nearest one, and a model with one fixed size ignores the setting; `warnings` in the result says which happened. `estimate_cost` gives the same note before anything is spent.
 
 **What was made.** A finished result states what the file is, so your agent does not have to guess: `width` and `height` in pixels for an image or a clip, and `duration_seconds` for a clip, a voiceover or a music track.
+
+**A product photo.** It can become two things. `generate_image` with the photo as `reference_image` makes new pictures of the product (another background, a scene, an ad still) for a few cents each. `generate_video` with the photo as `from_image` animates it as it is: the photo is the clip's first frame, so the clip stays in the photo's own scene. For a product video in a new scene your agent makes the still first and animates that. It does the one you asked for and then offers the other; it does not add an image step when all you asked for was the photo animated.
+
+**Shapes.** `generate_image` takes `aspect_ratio` as `1:1`, `4:5` (Instagram feed), `3:4`, `2:3`, `9:16` (Stories, Reels, TikTok), `16:9`, `4:3` or `3:2`, and the default model makes each of them. A model you name that does not make the shape makes its nearest one, and `warnings` in the result says what was made. A clip takes its first frame in the clip's own shape: the default video model crops a square photo to fit a 9:16 clip, so to keep the whole product, make the still in the clip's shape first.
+
+**An image and a video together.** Give `generate_video` both `from_image` and `from_video` and both go to the model as references; neither replaces the other, so say in the prompt what each is for. Seedance 2.5, Seedance 2, Kling 4 and Wan 3 take both. A model that takes one kind refuses the request at no charge and names what it takes.
+
+**Edits.** `edit_video` does one operation per call, and each has inputs it requires: `trim` needs `video` and `end` or `duration`; `resize` needs `video` and `width`, `height` or both; `join` needs `videos` (2 to 12 clips in playing order); `add_audio` needs `video` and `audio` (1 to 4 tracks); `captions` needs `video`. A call without them is refused before anything is started or charged, and the refusal names what is missing.
 
 ### The full catalog
 
@@ -261,7 +270,7 @@ call_tool({
 })
 ```
 
-Your assistant calls `list_tools` once, `get_tool` when it needs a model's specifics, then `call_tool`. A model added to varg shows up immediately — there is no MCP release to wait for.
+Your assistant calls `get_tool` with the `tool` and the `model` to read that model's exact schema, then `call_tool` with those fields. It skips the lookup only when the schema is already in the conversation, and it does not borrow fields from another model's schema. A request that does not fit is refused at no charge with the model's fields listed. A model added to varg shows up immediately — there is no MCP release to wait for.
 
 ### Jobs
 
@@ -291,7 +300,7 @@ Your assistant calls `list_tools` once, `get_tool` when it needs a model's speci
 |------|-------------|
 | `list_models` | All models across capabilities, with routes and price estimates |
 | `estimate_cost` | Price a generation **before** running it: one request, or every paid step of a plan in one call. It says whether your balance covers it and how many times (`affordable_count`), and charges nothing |
-| `search_presets` | Find voices and other presets. Describe what you want (`intent: "warm female narrator"`) for ranked suggestions |
+| `search_presets` | Find a preset of one `type`: `voice`, `style` (image styles), `avatar` (talking avatars) or `character`. Describe what you want (`intent: "warm female narrator"`) for ranked suggestions |
 | `check_balance` | Remaining credits on the account this connection works in |
 
 ### Files and folders
@@ -301,7 +310,11 @@ Your assistant calls `list_tools` once, `get_tool` when it needs a model's speci
 | `upload_file` | Upload from a URL or base64 and get a hosted URL |
 | `list_files` / `get_file` / `delete_file` | Manage your files |
 | `get_lineage` | Recover how a file was made — job, tool, model, and exact input |
-| `list_workspaces` / `create_workspace` | Folders to keep a session's output together |
+| `list_workspaces` / `create_workspace` | Folders to keep a session's output together. The list comes a page at a time: pass the `nextCursor` of one page as `cursor` for the next |
+
+**Naming a file.** A file input (`reference_image`, `from_image`, `from_video`, `edit_video`'s `video`) takes a link, a file id, the file's name as it stands in your library, or `"latest"` for the newest file of that kind. When the server chose the file, the result says which one it was (`used_files`).
+
+**Finding a file.** `list_files` takes `kind` (`image`, `video`, `audio`, `upload`, `generated`) and `query`. A query finds a file by its name and a generated file by words of the prompt it was made from; name matches come first. In chat apps `upload_file_widget` opens a file picker, and its result also carries `in_library`, your newest uploads, so a photo that is already there is used without a second upload.
 
 Folders belong to one account, so `list_workspaces` returns the ones in whichever team the connection works in. A personal folder is not visible from a team connection, and the reverse.
 
