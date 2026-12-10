@@ -51,7 +51,7 @@ import { createVarg } from "vargai/ai"
 const varg = createVarg({ apiKey: process.env.VARG_API_KEY! })
 
 const image = Image({
-  model: varg.imageModel("nano-banana-pro"),
+  model: varg.imageModel("nano-banana-3"),
   prompt: "cute cat, big eyes, Pixar style",
   aspectRatio: "9:16",
 })
@@ -119,6 +119,7 @@ Prices below are from the live catalog on 14 November 2026 (1 credit = $0.01); t
 
 | Model | Code (varg API) | Best For | Price |
 |-------|---------------|----------|-------|
+| Nano Banana 3 | `varg.imageModel("nano-banana-3")` | Default: lettering, transparent PNGs, edits with images, up to 8K | from $0.05 an image |
 | Nano Banana Pro | `varg.imageModel("nano-banana-pro")` | Versatile, fast | from $0.14 an image |
 | Nano Banana Edit | `varg.imageModel("nano-banana-pro/edit")` | Image editing | from $0.15 an image |
 | Flux Schnell | `varg.imageModel("flux-schnell")` | Fast generation | $0.003 a megapixel, from $0.01 |
@@ -240,7 +241,7 @@ const varg = createVarg({ apiKey: process.env.VARG_API_KEY! })
 ```tsx
 // Create character ONCE, reuse everywhere
 const character = Image({
-  model: varg.imageModel("nano-banana-pro"),
+  model: varg.imageModel("nano-banana-3"),
   prompt: "woman, brown hair, green eyes, professional attire",
   aspectRatio: "9:16",
 })
@@ -302,7 +303,7 @@ export default (
     <Music prompt="chill ambient lofi" model={varg.musicModel()} volume={0.3} duration={12} />
     {SCENES.map((prompt, i) => (
       <Clip key={i} duration={4} transition={{ name: "fade", duration: 0.5 }}>
-        <Image prompt={prompt} model={varg.imageModel("nano-banana-pro")} aspectRatio="9:16" zoom="in" />
+        <Image prompt={prompt} model={varg.imageModel("nano-banana-3")} aspectRatio="9:16" zoom="in" />
       </Clip>
     ))}
   </Render>
@@ -319,7 +320,7 @@ import { createVarg } from "vargai/ai"
 const varg = createVarg({ apiKey: process.env.VARG_API_KEY! })
 
 const character = Image({
-  model: varg.imageModel("nano-banana-pro"),
+  model: varg.imageModel("nano-banana-3"),
   prompt: "friendly tech influencer, casual style, ring light, 9:16",
   aspectRatio: "9:16",
 })
@@ -362,7 +363,7 @@ const varg = createVarg({ apiKey: process.env.VARG_API_KEY! })
 const CHARACTER = "woman in her 30s, brown hair"
 
 const before = Image({
-  model: varg.imageModel("nano-banana-pro"),
+  model: varg.imageModel("nano-banana-3"),
   prompt: `${CHARACTER}, tired expression, loose clothing`,
   aspectRatio: "9:16",
 })
@@ -499,7 +500,7 @@ bunx vargai render video.tsx --no-cache     # Skip cache
 | Image | grok_imagine_image | $0.03 |
 | Image | flux_dev / flux_pro | $0.04 a megapixel, from $0.01 |
 | Image | nano_banana_2 | from $0.06 |
-| Image | nano_banana_pro | from $0.14 |
+| Image | nano_banana_3 | from $0.05 |
 | Video 5s | wan_2_5 | $0.25 at 480p, $0.50 at 720p, $0.75 at 1080p |
 | Video 5s | kling_v3 | $0.56 ($0.84 with audio) |
 | Video 5s | seedance_2_mini (cheapest Seedance tier) | $0.70 at 720p on PiAPI |
@@ -529,7 +530,7 @@ project/
 ## Tips for Best Results
 
 1. **One API key**: Use `VARG_API_KEY` with `createVarg()` — no need for individual provider keys
-2. **Character consistency**: Use `soul` for characters, or generate once with `nano-banana-pro` and reference in all scenes
+2. **Character consistency**: Use `soul` for characters, or generate once with `nano-banana-3` and reference in all scenes
 3. **Video quality**: `kling-v3` for best quality, `wan-2.5` for characters
 4. **Lipsync**: Works best with frontal face, clear audio, 5-10 second clips
 5. **Caching**: Same props = instant $0. Even slightly different prompt = full regeneration

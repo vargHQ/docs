@@ -7,10 +7,11 @@ icon: "image"
 
 ## Overview
 
-Nano Banana is an image model family powered by Google Gemini. It excels at both text-to-image generation and reference-based image editing. Two generations are available:
+Nano Banana is an image model family powered by Google Gemini. It excels at both text-to-image generation and reference-based image editing. **Nano Banana 3 is varg's default image model.**
 
 | Model ID | Generation | Mode | Price |
 |----------|-----------|------|-------|
+| `nano-banana-3` | Gen 3 (default) | Text-to-image + editing (pass images), transparent PNGs, up to 8K | from $0.05 an image |
 | `nano-banana-pro` | Gen 1 | Text-to-image | from $0.14 an image |
 | `nano-banana-pro/edit` | Gen 1 | Image editing (requires input) | from $0.15 an image |
 | `nano-banana-2` | Gen 2 | Text-to-image + editing | from $0.06 an image |
@@ -24,7 +25,7 @@ import { createVarg } from "vargai/ai"
 
 const varg = createVarg({ apiKey: process.env.VARG_API_KEY! })
 
-const result = await varg.imageModel("nano-banana-pro").generate({
+const result = await varg.imageModel("nano-banana-3").generate({
   prompt: "a cozy coffee shop interior, warm lighting, plants on shelves",
   aspectRatio: "16:9",
 })
@@ -37,7 +38,7 @@ curl -X POST https://api.varg.ai/v2/image \
   -H "Authorization: Bearer $VARG_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "nano-banana-pro",
+    "model": "nano-banana-3",
     "prompt": "a cozy coffee shop interior, warm lighting, plants on shelves",
     "aspect_ratio": "16:9"
   }'
@@ -51,7 +52,7 @@ curl -X POST https://api.varg.ai/v2/image \
 Generate images from text descriptions:
 
 ```typescript
-const result = await varg.imageModel("nano-banana-pro").generate({
+const result = await varg.imageModel("nano-banana-3").generate({
   prompt: "professional headshot, woman in business attire, studio lighting",
   aspectRatio: "1:1",
 })
@@ -64,13 +65,13 @@ Edit an existing image using a text prompt and reference image:
 <CodeGroup>
 ```typescript SDK
 const original = Image({
-  model: varg.imageModel("nano-banana-pro"),
+  model: varg.imageModel("nano-banana-3"),
   prompt: "woman in casual clothes standing in a park",
   aspectRatio: "9:16",
 })
 
 const edited = Image({
-  model: varg.imageModel("nano-banana-pro/edit"),
+  model: varg.imageModel("nano-banana-3"),
   prompt: { text: "same woman wearing an elegant red dress", images: [original] },
   aspectRatio: "9:16",
 })
@@ -81,24 +82,24 @@ curl -X POST https://api.varg.ai/v2/image \
   -H "Authorization: Bearer $VARG_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "nano-banana-pro/edit",
+    "model": "nano-banana-3",
     "prompt": "same woman wearing an elegant red dress",
     "files": [{ "url": "https://example.com/original.jpg" }]
   }'
 ```
 </CodeGroup>
 
-<Warning>
-`nano-banana-pro/edit` **requires** an input image. Plain text prompts without a reference image will fail.
-</Warning>
+<Note>
+`nano-banana-3` edits whenever you pass images, and generates from text when you don't: one id for both. The older `nano-banana-pro/edit` **requires** an input image.
+</Note>
 
 ### Multi-image reference
 
-Provide up to 14 reference images for complex editing:
+Provide up to 10 reference images (the API's limit per request) for complex editing:
 
 ```typescript
 const edited = Image({
-  model: varg.imageModel("nano-banana-pro/edit"),
+  model: varg.imageModel("nano-banana-3"),
   prompt: {
     text: "combine these two characters into one scene",
     images: [characterA, characterB],
@@ -106,7 +107,23 @@ const edited = Image({
 })
 ```
 
-### Nano Banana 2 (next-gen)
+### Nano Banana 3: transparency, 8K and Google's own API
+
+Provider options set the size, a transparent background and the thinking level. `nano_banana_3` runs on fal and fails over to Google's Gemini API; name `google:nano_banana_3` to use Google's API directly (1K to 4K, one image per call).
+
+```bash cURL
+curl -X POST https://api.varg.ai/v2/image \
+  -H "Authorization: Bearer $VARG_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "nano-banana-3",
+    "prompt": "a faceted glass perfume bottle with amber liquid and a gold cap",
+    "aspect_ratio": "1:1",
+    "provider_options": { "fal": { "resolution": "2K", "background": "transparent" } }
+  }'
+```
+
+### Nano Banana 2
 
 The Gen 2 model supports auto aspect ratio and web search capabilities:
 
@@ -127,15 +144,15 @@ curl -X POST https://api.varg.ai/v2/image \
 </ResponseField>
 
 <ResponseField name="aspect_ratio" type="string" default="1:1">
-  Output aspect ratio. Supported: `21:9`, `16:9`, `3:2`, `4:3`, `5:4`, `1:1`, `4:5`, `3:4`, `2:3`, `9:16`. Nano Banana 2 also supports `"auto"`.
+  Output aspect ratio. Supported: `21:9`, `16:9`, `3:2`, `4:3`, `5:4`, `1:1`, `4:5`, `3:4`, `2:3`, `9:16`. Nano Banana 3 also takes `4:1`, `1:4`, `8:1`, `1:8` and `"auto"`; Nano Banana 2 also supports `"auto"`.
 </ResponseField>
 
 <ResponseField name="files" type="array">
-  Array of `{ url: string }` objects for reference images (API). Up to 14 images for pro, up to 6 for Nano Banana 2.
+  Array of `{ url: string }` objects for reference images (API): up to 10 per request (up to 6 for Nano Banana 2).
 </ResponseField>
 
 <ResponseField name="provider_options" type="object">
-  Supports `resolution` (`"1K"`, `"2K"`, `"4K"` — default varies by model), `safety_filter_level`, `web_search` (Nano Banana 2 only).
+  Supports `resolution` (`"1K"`, `"2K"`, `"4K"`; `"8K"` on Nano Banana 3 — default varies by model), `safety_filter_level`, `web_search` (Nano Banana 2 only). Nano Banana 3 also takes `background` (`"transparent"` gives an RGBA PNG) and `thinking_level` (`minimal`, `medium`, `high`), under `fal` or `google`.
 </ResponseField>
 
 ## Pricing
@@ -144,6 +161,7 @@ Prices from the live catalog on 14 November 2026: provider prices with no markup
 
 | Model | Price | Today's price |
 |-------|-------|---------------|
+| `nano-banana-3` | fal: $0.05 an image ($0.07 at 2K, $0.15 at 4K, $0.41 at 8K); Google: $0.05 ($0.06 at 2K, $0.13 at 4K) — catalog of 10 December 2026 | [nano_banana_3](https://varg.ai/models/nano_banana_3) |
 | `nano-banana-pro` | fal: $0.15 an image ($0.30 at 4K); Google: $0.134 an image ($0.24 at 4K); from $0.14 a run | [nano_banana_pro](https://varg.ai/models/nano_banana_pro) |
 | `nano-banana-pro/edit` | $0.15 an image ($0.30 at 4K) | [nano_banana_pro/edit](https://varg.ai/models/nano_banana_pro%2Fedit) |
 | `nano-banana-2` | fal: $0.08 an image ($0.06 at 0.5K, $0.12 at 2K, $0.16 at 4K); Google: $0.067 an image ($0.045 at 512, $0.101 at 2K, $0.151 at 4K) | [nano_banana_2](https://varg.ai/models/nano_banana_2) |
@@ -151,6 +169,7 @@ Prices from the live catalog on 14 November 2026: provider prices with no markup
 
 ## Tips
 
+- **Nano Banana 3 is the default.** From $0.05 an image, the same id generates and edits, and it makes transparent PNGs and 8K.
 - **Nano Banana 2 costs less than Pro.** `nano-banana-2` starts from $0.06 an image, `nano-banana-pro` from $0.14.
 - **Image editing is the killer feature.** Generate a base image, then iteratively refine with `/edit`.
 - **Perfect for video reference frames.** Generate an image with Nano Banana, then animate with Kling V3 or Seedance 2.
