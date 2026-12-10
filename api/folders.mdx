@@ -55,7 +55,7 @@ curl -s -X POST https://api.varg.ai/v2/image \
   -H "Authorization: Bearer $VARG_API_KEY" \
   -H "X-Workspace-Id: campaign-assets" \
   -H "Content-Type: application/json" \
-  -d '{"model": "nano_banana_pro", "prompt": "product on a marble table"}'
+  -d '{"model": "nano_banana_3", "prompt": "product on a marble table"}'
 ```
 
 This works on every route that creates a job — the sugar routes (`/v2/image`, `/v2/video`, `/v2/speech`, `/v2/music`, `/v2/ffmpeg`), `POST /v2/tools/{tool_key}/call`, `/v2/render` and `/v2/pipeline`.
