@@ -22,7 +22,8 @@ docs/
 │   ├── models.mdx            # AI models reference
 │   └── cli.mdx               # CLI reference
 ├── api/
-│   └── index.mdx             # varg API docs (api.varg.ai/v2)
+│   ├── index.mdx             # varg API docs (api.varg.ai/v2)
+│   └── recipes.mdx           # six tested REST examples (code synced from the SDK repo)
 ├── templates/
 │   ├── index.mdx             # Template gallery
 │   ├── slideshow.mdx         # Slideshow template
@@ -41,6 +42,14 @@ API itself serves at `https://api.varg.ai/v2/openapi.json`. Do not edit it here.
 Edit `src/routes/openapi/openapi.yaml` in the api repo (vargHQ/api), whose tests fail
 when a route is missing from the spec. Then run `scripts/sync-openapi.sh` and add any
 new operation to the API Reference navigation in `docs.json`.
+
+## API recipes (`api/recipes.mdx`)
+
+The code blocks on the API recipes page are copies of the tested examples in the SDK
+repo (vargHQ/sdk, `examples/api/`), where a test runs each one under Node.js and Bun.
+Do not edit that code here. Edit it in the SDK repo, then run
+`bun scripts/sync-recipes.ts` (`--check` fails when the page is out of date). The
+prose, the curl examples and the tables on the page are edited here.
 
 ## Key Pages
 

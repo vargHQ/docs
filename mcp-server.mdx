@@ -239,7 +239,7 @@ Start here. One tool per thing you want, with defaults chosen for you — descri
 generate_video({ prompt: "a fox in snow, cinematic", duration: 5, aspect_ratio: "16:9", resolution: "1080p" })
 ```
 
-Images, speech, and music block until ready. A clip on a fast model (Grok Imagine 1.5 Lite: 30 to 40 seconds) usually comes back finished in the same call. A clip on the default model (Seedance 2.5) takes 3 to 6 minutes, so the call returns a `job_id` and `get_job` waits for the result. `wait: true` waits on any model for as long as one call may last (about 45 seconds on the hosted server); `wait: false` returns the `job_id` at once.
+Images, speech, and music block until ready. A clip on a fast model (Grok Imagine 1.5 Lite: 30 to 40 seconds) usually comes back finished in the same call. A clip on the default model (Seedance 2.5) takes 3 to 6 minutes, so the call returns a `job_id` and `get_job` waits for the result: about 45 seconds per call, and 4.5 minutes in Claude Code, which is one call for most clips. `wait: true` waits on any model for as long as one call may last; `wait: false` returns the `job_id` at once. See [How long a call waits](#how-long-a-call-waits).
 
 **A first clip on free credits.** A 5-second clip on the default model cost $2.12 at 720p on 5 December 2026, more than the $2.00 of free credits a new account starts with. So when you name no model and no size and your balance is those free credits, `generate_video` makes the clip within them instead of refusing it: on the same model at 480p ($0.91 for 5 seconds) when that fits, otherwise on a lower-cost model your balance covers (the highest-priced one that fits). The result says what changed in `warnings`, with the 720p price and your top-up link. A model or a size you name is never changed, and a clip with its own sound (`with_audio`) stays on the same model at 480p. Once you have added money, what it is spent on is your choice: a clip your balance does not cover is refused at no charge, with the top-up link and the models that fit.
 
@@ -263,8 +263,7 @@ The tools above cover the common cases with one model each. varg has hundreds, a
 
 | Tool | Description |
 |------|-------------|
-| `list_tools` | List capabilities: `image`, `video`, `speech`, `music`, `transcription`, `ffmpeg`, `render`, `pipeline` |
-| `get_tool` | Get the input schema for a capability — with `model` set, the exact schema for that model, including provider-specific options |
+| `get_tool` | With no arguments, list the capabilities: `image`, `video`, `speech`, `music`, `transcription`, `ffmpeg`, `render`, `pipeline`. With `tool`, get its input schema — with `model` set too, the exact schema for that model, including provider-specific options |
 | `call_tool` | Run a capability. Returns a job id immediately; pass `wait: true` to block until the result is ready |
 
 ```
@@ -280,22 +279,76 @@ Your assistant calls `get_tool` with the `tool` and the `model` to read that mod
 
 | Tool | Description |
 |------|-------------|
-| `get_job` | Check a job and collect its result: the link, the cost, and the size and length that were made |
+| `get_job` | Wait for a job and collect its result: the link, the cost, and the size and length that were made. `wait_seconds` sets how long this call waits |
 | `list_jobs` | List your recent jobs |
 | `cancel_job` | Stop a running job before it spends more credits |
 
-### Rendering and templates
+#### How long a call waits
+
+`get_job` holds the call until the job is finished, so your agent does not have to check again and again. How long one call may be held depends on the client, because each client stops a tool call after its own time limit:
+
+| Client | One `get_job` call waits |
+|--------|--------------------------|
+| Any client, by default | about 45 seconds (several clients stop a tool call at 60) |
+| Claude Code | 4.5 minutes (270 seconds), enough for most clips in one call |
+| A connection that sends `X-Varg-Wait-Seconds` | the seconds it names, 1 to 280 |
+| A call that passes `wait_seconds` | the seconds it names, 1 to 280, for that call |
+
+Over stdio (`npx @vargai/mcp`), set the `VARG_WAIT_SECONDS` environment variable instead of the header.
+
+When the wait ends before the job does, the result says what to do next as data:
+
+```json
+{
+  "job_id": "job_a1b2c3d4e5f6",
+  "status": "running",
+  "stage": "rendering",
+  "elapsed_seconds": 46,
+  "typical_seconds": 214,
+  "next_call": { "tool": "get_job", "arguments": { "job_id": "job_a1b2c3d4e5f6" } }
+}
+```
+
+Your agent makes the call in `next_call` until the job settles. It never sends the request that started the job a second time: that would start, and charge, a second job.
+
+#### Long waits in Codex and Cursor
+
+Codex stops a tool call at `tool_timeout_sec`, 60 seconds by default, so the server waits 45. To collect a clip in one call, raise Codex's limit and tell the server about it, both under the server's table in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.varg]
+url = "https://mcp.varg.ai/mcp"
+tool_timeout_sec = 300
+http_headers = { "X-Varg-Wait-Seconds" = "270" }
+```
+
+Keep the header below `tool_timeout_sec`: a call the client stops first loses its result, and the agent has to call `get_job` again.
+
+Cursor takes the same header in `.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "varg": {
+      "url": "https://mcp.varg.ai/mcp",
+      "headers": { "X-Varg-Wait-Seconds": "270" }
+    }
+  }
+}
+```
+
+Set it only where you know tool calls longer than 60 seconds work. Cursor's command-line agent stops a tool call at 60 seconds; without the header the server's 45-second wait is the safe choice there.
+
+### Templates
 
 | Tool | Description |
 |------|-------------|
-| `render_video` | Render a multi-scene video from TSX using varg's component library |
-| `find_templates` | Browse and search published templates, or list your own with `mine: true` |
-| `get_template` | Get a template's details and TSX source |
+| `find_templates` | Browse and search published templates, or list your own with `mine: true`. With a `template_id`, get that template's details and source |
 | `use_template` | Render a template as-is |
 | `delete_template` | Withdraw one of your own templates |
 
 <Note>
-  Templates render as published — there is no variable substitution. To customise one, read its source with `get_template`, edit the TSX, and pass it to `render_video`.
+  Templates render as published — there is no variable substitution. Rendering your own TSX (`render_video`) is deprecated and no longer in the tool list: make the parts with the generation tools and put them together with `edit_video`. `render_video`, `get_template` and `list_tools` still answer for conversations that began with them.
 </Note>
 
 ### Catalog and cost
@@ -389,7 +442,7 @@ A connected app can generate media and spend credits from the account it is boun
 
 ## Inline media previews
 
-`generate_image`, `generate_video`, `generate_speech`, `generate_music`, `call_tool`, `get_job`, `render_video`, and `use_template` return an inline preview in your chat. It shows progress while the job runs, then picks a player from the result:
+`generate_image`, `generate_video`, `generate_speech`, `generate_music`, `edit_video`, `call_tool`, `get_job`, and `use_template` return an inline preview in your chat. It shows progress while the job runs, then picks a player from the result:
 
 - **Images** — displayed inline with click-to-open fullscreen
 - **Videos** — embedded player with play/pause controls

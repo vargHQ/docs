@@ -5,6 +5,10 @@ description: "Unified REST API for AI media generation at api.varg.ai/v2"
 
 The varg API is a single REST API for AI media generation across providers such as fal, Google, OpenAI, ElevenLabs, Black Forest Labs, HeyGen, Higgsfield, PiAPI, Together, Groq and Rendi. One API key, 120+ models, async jobs, stable output URLs at `s3.varg.ai`, and transparent credit billing.
 
+<Tip>
+Want working code first? [API recipes](/api/recipes) has six tested scripts for plain Node.js and curl: generate an image, generate a video, trim it, add music, estimate the cost, and recover from a failed job.
+</Tip>
+
 ## Base URL
 
 ```
@@ -39,20 +43,30 @@ Some parameters — vendor voice ids, style ids, avatar ids — are values you c
 
 ## Quick start
 
-Every generation is an **async job**: create it, poll until terminal, read the output URL.
+Every generation is an **async job**: create it, wait until it is final, read the output URL.
 
 ```bash
-# 1. Create a job (202 Accepted)
+# 1. Create a job (202 Accepted). The Idempotency-Key makes a resend safe:
+#    the same key returns the same job instead of starting (and charging) a second one.
 JOB=$(curl -s -X POST https://api.varg.ai/v2/video \
   -H "Authorization: Bearer $VARG_API_KEY" \
   -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $(uuidgen)" \
   -d '{"model": "kling_v3", "prompt": "cat jumping over a fence", "duration": 5}')
 
 JOB_ID=$(echo $JOB | jq -r '.id')
 
-# 2. Poll until status is terminal
-curl -s https://api.varg.ai/v2/jobs/$JOB_ID \
-  -H "Authorization: Bearer $VARG_API_KEY" | jq '{status, output}'
+# 2. Wait until the status is final. ?wait=30 holds each read for up to 30 seconds,
+#    so the loop is a handful of requests, not hundreds.
+DEADLINE=$((SECONDS + 900))
+while [ "$SECONDS" -lt "$DEADLINE" ]; do
+  JOB=$(curl -s "https://api.varg.ai/v2/jobs/$JOB_ID?wait=30" \
+    -H "Authorization: Bearer $VARG_API_KEY")
+  STATUS=$(echo $JOB | jq -r '.status')
+  case "$STATUS" in completed|failed|cancelled) break ;; esac
+  sleep 3
+done
+echo $JOB | jq '{status, error, output}'
 
 # 3. When completed, the video URL is in output.outputs[0].url
 # {
@@ -67,6 +81,8 @@ curl -s https://api.varg.ai/v2/jobs/$JOB_ID \
 #   }
 # }
 ```
+
+Never create the job again because a read failed or the wait ran long: the first job is still running and will be charged. Keep its id and read it again. [Waiting for a job](/api/recipes#waiting-for-a-job) has the rules, and [API recipes](/api/recipes) has the same loop in JavaScript with retries and a deadline.
 
 Creation responses include ready-made lifecycle URLs:
 
@@ -124,7 +140,7 @@ When a provider refuses a request — a real person in the references, a content
 
 `reason_code` is one of `content_privacy`, `content_policy`, `quota`, `rate_limit`, `provider_error`, `timeout`, `expired`, `prompt_too_long`.
 
-Poll `GET /v2/jobs/{id}` (full view) or `GET /v2/jobs/{id}/status` (lightweight: `status`, `stage`, `progress` 0..1 and `progress_message`). Treat `queued` and `running` as in progress. A stuck job is guaranteed to reach a terminal status: every attempt has a time limit, and a submit interrupted by a restart is retried automatically.
+Read `GET /v2/jobs/{id}` (full view) or `GET /v2/jobs/{id}/status` (lightweight: `status`, `stage`, `progress` 0..1 and `progress_message`). Add `?wait=<seconds>` (1 to 50) to either and the request is held until the job is final or the time is up, then answers as usual: loop on `GET /v2/jobs/{id}?wait=30` instead of polling every few seconds. If an answer comes back in under 2 seconds and the job is still running, pause 3 seconds before the next read. Treat `queued` and `running` as in progress. A stuck job is guaranteed to reach a terminal status: every attempt has a time limit, and a submit interrupted by a restart is retried automatically.
 
 <Tip>
 Instead of polling, set `options.webhook_url` in your request. When the job finishes, varg POSTs the job snapshot (including `stage` and `attempts`) to your URL, signed with `X-Varg-Signature: v1=<hmac-sha256>`, with 8 retries and exponential backoff.
@@ -351,7 +367,7 @@ All errors use one envelope:
 | 413 | `file_too_large` | Upload over 200 MB |
 | 422 | `invalid_request` | Body failed schema validation (details included) |
 | 429 | `rate_limited` | Too many requests — honor `Retry-After` |
-| 503 | `no_pricing` | Model temporarily has no active pricing |
+| 503 | `no_pricing`, `model_unavailable` | Model temporarily has no active pricing or no route that takes requests — honor `Retry-After`, or use another model |
 
 <Note>
 `model_not_found` errors include suggestions in `details`: `did_you_mean` lists close model names, and `models_url` points to `/v2/models` for the full catalog.
