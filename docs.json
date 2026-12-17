@@ -18,6 +18,7 @@
             "pages": [
               "index",
               "quickstart",
+              "api/recipes",
               "mcp-server",
               "authentication",
               "byok"
@@ -125,7 +126,7 @@
       "groups": [
         {
           "group": "Overview",
-          "pages": ["api/index", "api/openapi", "api/folders", "render-api/index"]
+          "pages": ["api/index", "api/recipes", "api/openapi", "api/folders", "render-api/index"]
         },
         {
           "group": "Presets",

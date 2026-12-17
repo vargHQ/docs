@@ -1,0 +1,832 @@
+---
+title: "API recipes"
+description: "Six tested, copy-paste examples for the varg REST API: generate an image or a video, trim it, add music, estimate the cost, and recover from a failed job"
+---
+
+Six complete scripts for the tasks people and agents ask for first. They call `https://api.varg.ai/v2` with nothing but `fetch`: no SDK, no `npm install`, no local ffmpeg. Each runs unchanged on Node.js 18+ and on Bun, and each is tested on both in the SDK repository.
+
+| Task | Script | Endpoints | Cost and time |
+|---|---|---|---|
+| [Generate an image](#1-generate-an-image) | `01-generate-image.mjs` | `POST /image` | about $0.05, 15 to 25 s |
+| [Generate a video and get its URL](#2-generate-a-video-and-get-its-url) | `02-generate-video.mjs` | `POST /video` | about $0.15, 30 to 40 s |
+| [Generate a video and trim it](#3-generate-a-video-and-trim-it) | `03-generate-and-trim-video.mjs` | `POST /video`, `POST /ffmpeg` with `model: "trim"` | about $0.20, 1 min |
+| [Generate a video and add music](#4-generate-a-video-and-add-music) | `04-generate-video-with-music.mjs` | `POST /video`, `POST /music`, `POST /ffmpeg` with `model: "ffmpeg"` | about $0.23, 1 min |
+| [Estimate costs before generating](#5-estimate-costs-before-generating) | `05-estimate-cost.mjs` | `POST /estimate`, `GET /billing/balance` | free, 1 to 2 s |
+| [Recover from a failed job](#6-recover-from-a-failed-job) | `06-recover-from-failure.mjs` | `POST /jobs/{id}/retry` | about $0.15 |
+
+Source and tests: [github.com/vargHQ/sdk/tree/main/examples/api](https://github.com/vargHQ/sdk/tree/main/examples/api). Prefer the shell? See [the same flow with curl](#trim-and-add-music-with-curl).
+
+## Run one
+
+```bash
+git clone https://github.com/vargHQ/sdk && cd sdk
+export VARG_API_KEY=varg_live_xxx   # create one at https://varg.ai/dashboard/api
+node examples/api/03-generate-and-trim-video.mjs "waves at dusk"
+```
+
+Each script prints progress on stderr and one line of JSON on stdout:
+
+```json
+{"url":"https://s3.varg.ai/…/trimmed.mp4","source_url":"https://s3.varg.ai/…/video.mp4","job_id":"job_…","video_job_id":"job_…","cost_usd":0.2}
+```
+
+On failure it prints one `error: …` line on stderr and exits with code 1.
+
+The scripts use `grok_imagine_1_5_lite` at 480p, the lowest-cost video model with sound. Swap in `seedance_2_5`, the high-quality default, and the same code waits the 3 to 6 minutes it takes. Costs are typical figures; [recipe 5](#5-estimate-costs-before-generating) gives the exact price of any request for free.
+
+## The helper: `varg.mjs`
+
+Every recipe imports this one file. Copy it next to your script. It reads `VARG_API_KEY`, sends an `Idempotency-Key` with every create, waits with `GET /jobs/{id}?wait=30`, and throws a `VargError` that carries the API's `code` and `details`.
+
+| Function | What it does |
+|---|---|
+| `run(path, body)` | Creates a job, waits for it, returns it completed. Throws when the job fails |
+| `createJob(path, body, { idempotencyKey })` | Starts a job. Resends once with the same key when the request gets no answer |
+| `waitForJob(id, { timeoutMs })` | Waits until the job is final. 15 minutes by default |
+| `api(method, path, body)` | One call, for endpoints that are not jobs (`/estimate`, `/billing/balance`, `/jobs/{id}/retry`) |
+| `outputUrl(job)`, `costUsd(...jobs)` | The first output file's URL; what the jobs cost in dollars |
+
+<Accordion title="varg.mjs (about 180 lines)" defaultOpen={false}>
+
+```js varg.mjs
+/**
+ * varg.mjs: a small client for the varg REST API (https://api.varg.ai/v2).
+ *
+ * No dependencies. Runs unchanged on Node.js 18+ and Bun (global fetch only).
+ * Copy this file next to your script; the numbered examples in this folder use it.
+ *
+ *   VARG_API_KEY   required. Create one at https://varg.ai/dashboard/api
+ *   VARG_BASE_URL  optional. Default: https://api.varg.ai/v2
+ */
+import { randomUUID } from "node:crypto";
+
+const baseUrl = () =>
+  (process.env.VARG_BASE_URL || "https://api.varg.ai/v2").replace(/\/+$/, "");
+/** Nothing more happens to a job in one of these states until you act. */
+const SETTLED = new Set([
+  "completed",
+  "failed",
+  "cancelled",
+  "awaiting_confirmation",
+]);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Progress goes to stderr, so stdout carries only the result. */
+export const log = (message) => console.error(`[varg] ${message}`);
+
+/** An API error (`status`, `code`, `details`) or a job that did not complete (`jobId`). */
+export class VargError extends Error {
+  constructor(message, { status, code, details, jobId, retryAfter } = {}) {
+    super(message);
+    this.name = "VargError";
+    this.status = status; // HTTP status, when the API answered
+    this.code = code; // e.g. "insufficient_balance", "model_not_found"
+    this.details = details;
+    this.jobId = jobId;
+    this.retryAfter = retryAfter; // seconds, from the Retry-After header
+  }
+}
+
+/** A read or a resend is worth another try: no answer at all, 429, or 5xx. */
+const isTransient = (err) =>
+  !(err instanceof VargError) || err.status === 429 || err.status >= 500;
+
+/** One HTTP call. Returns the parsed JSON body, throws VargError on a non-2xx answer. */
+export async function api(method, path, body, headers = {}) {
+  const key = process.env.VARG_API_KEY;
+  if (!key) {
+    throw new VargError(
+      "VARG_API_KEY is not set. Create a key at https://varg.ai/dashboard/api and run again with VARG_API_KEY=<key>.",
+      { code: "missing_api_key" },
+    );
+  }
+  const res = await fetch(`${baseUrl()}${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${key}`,
+      ...(body ? { "Content-Type": "application/json" } : {}),
+      ...headers,
+    },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(90_000),
+  });
+  const text = await res.text();
+  /** @type {any} */
+  let data = {};
+  try {
+    data = JSON.parse(text);
+  } catch {}
+  if (res.ok) return data;
+  // Errors are { error: { code, message, details } }; POST /estimate answers flat.
+  const error = data.error ?? data;
+  const topUp = error.details?.top_up_url;
+  throw new VargError(
+    `${error.code ?? "http_error"} (HTTP ${res.status}): ${error.message ?? text.slice(0, 200)}${topUp ? ` Top up: ${topUp}` : ""}`,
+    {
+      status: res.status,
+      code: error.code,
+      details: error.details,
+      jobId: error.details?.job_id,
+      retryAfter: Number(res.headers.get("retry-after")) || undefined,
+    },
+  );
+}
+
+/**
+ * Start a job: POST /image, /video, /music, /speech, /ffmpeg ...
+ * Every create carries an Idempotency-Key. If the request dies before an
+ * answer arrives, it is sent once more with the SAME key: the API then
+ * returns the first job instead of starting (and charging) a second one.
+ */
+export async function createJob(path, body, { idempotencyKey } = {}) {
+  const headers = { "Idempotency-Key": idempotencyKey ?? randomUUID() };
+  try {
+    return await api("POST", path, body, headers);
+  } catch (err) {
+    if (!isTransient(err)) throw err;
+    log(
+      `POST ${path} failed (${err.message}); sending it again with the same Idempotency-Key`,
+    );
+    await sleep(Math.min(err.retryAfter ?? 1, 30) * 1000);
+    return api("POST", path, body, headers);
+  }
+}
+
+/**
+ * Wait until a job is completed, failed, cancelled or paused for confirmation.
+ * `GET /jobs/{id}?wait=30` holds the request until the job settles. An API
+ * that ignores `wait` answers at once, so a fast answer is followed by a
+ * 3-second pause. A failed read (network error, 429, 5xx) is not a failed
+ * job: the read is repeated.
+ */
+export async function waitForJob(id, { timeoutMs = 15 * 60_000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const left = deadline - Date.now();
+    if (left <= 0) {
+      throw new VargError(
+        `Timed out after ${Math.round(timeoutMs / 1000)}s waiting for job ${id}. It may still be running: do not submit it again. Read it later with GET ${baseUrl()}/jobs/${id}`,
+        { code: "wait_timeout", jobId: id },
+      );
+    }
+    const started = Date.now();
+    const wait = Math.max(1, Math.min(30, Math.ceil(left / 1000)));
+    let job;
+    try {
+      job = await api("GET", `/jobs/${id}?wait=${wait}`);
+    } catch (err) {
+      if (!isTransient(err)) throw err; // 401, 403, 404: wrong key or job id
+      log(
+        `reading ${id} failed (${err.message}); the job is not affected, reading again`,
+      );
+    }
+    if (job && SETTLED.has(job.status)) return job;
+    if (job)
+      log(
+        `${id} ${job.status}${job.stage && job.stage !== job.status ? ` (${job.stage})` : ""}`,
+      );
+    if (Date.now() - started < 2000) {
+      await sleep(Math.max(0, Math.min(3000, deadline - Date.now())));
+    }
+  }
+}
+
+/** Create a job, wait for it, and return it completed. Throws VargError otherwise. */
+export async function run(path, body, options = {}) {
+  const created = await createJob(path, body, options);
+  const seconds = Math.round((created.estimated_duration_ms ?? 0) / 1000);
+  log(
+    `POST ${path} -> ${created.id} (${created.status}, about ${seconds}s, estimated ${created.estimated_cost_cents ?? "?"} credits)`,
+  );
+  const job = await waitForJob(created.id, options);
+  if (job.status === "completed") return job;
+  const why =
+    job.status === "awaiting_confirmation"
+      ? `approve it with POST /jobs/${job.id}/confirm`
+      : (job.error ?? "no reason given");
+  throw new VargError(`Job ${job.id} is ${job.status}: ${why}`, {
+    code: `job_${job.status}`,
+    jobId: job.id,
+    details: { attempts: job.attempts },
+  });
+}
+
+/** The URL of a completed job's first output file. */
+export function outputUrl(job) {
+  const url = job.output?.outputs?.[0]?.url;
+  if (!url)
+    throw new VargError(`Job ${job.id} (${job.status}) has no output`, {
+      jobId: job.id,
+    });
+  return url;
+}
+
+/** What the given jobs cost in dollars. 1 credit = 1 cent; failed and cached jobs cost 0. */
+export const costUsd = (...jobs) =>
+  jobs.reduce((cents, job) => cents + (job.actual_cost_cents ?? 0), 0) / 100;
+
+/** End an example on an error: one line on stderr, a non-zero exit code. */
+export function fail(err) {
+  console.error(`error: ${err?.message ?? err}`);
+  process.exitCode = 1;
+}
+```
+
+</Accordion>
+
+## 1. Generate an image
+
+```js 01-generate-image.mjs
+/**
+ * 01: generate an image and print its URL.
+ *
+ * Run:    VARG_API_KEY=<key> node examples/api/01-generate-image.mjs "a red fox in the snow"
+ *         (Bun works too: bun examples/api/01-generate-image.mjs)
+ * Calls:  POST /v2/image, then GET /v2/jobs/{id}?wait=30 until the job is final.
+ * Cost:   about $0.05 (5 credits) with nano_banana_3 at 1K.
+ * Time:   15 to 25 seconds.
+ * Prints: one line of JSON on stdout: {"url", "job_id", "cost_usd"}. Progress goes to stderr.
+ */
+import { costUsd, fail, outputUrl, run } from "./varg.mjs";
+
+const prompt =
+  process.argv[2] ?? "a red fox in the snow, golden hour, 35mm photo";
+
+try {
+  const job = await run("/image", {
+    model: "nano_banana_3", // the default image model
+    prompt,
+    aspect_ratio: "16:9",
+  });
+  console.log(
+    JSON.stringify({
+      url: outputUrl(job),
+      job_id: job.id,
+      cost_usd: costUsd(job),
+    }),
+  );
+} catch (err) {
+  fail(err);
+}
+```
+
+## 2. Generate a video and get its URL
+
+```js 02-generate-video.mjs
+/**
+ * 02: generate a video, wait for it, and print its URL.
+ *
+ * Run:    VARG_API_KEY=<key> node examples/api/02-generate-video.mjs "waves at dusk"
+ * Calls:  POST /v2/video, then GET /v2/jobs/{id}?wait=30 until the job is final.
+ * Cost:   about $0.15 (15 credits) for 5 s at 480p with grok_imagine_1_5_lite.
+ * Time:   30 to 40 seconds. seedance_2_5, the high-quality default, takes 3 to 6
+ *         minutes and costs about $2.10 for 5 s at 720p; the same code waits for it.
+ * Prints: one line of JSON on stdout: {"url", "job_id", "cost_usd"}. Progress goes to stderr.
+ */
+import { costUsd, fail, outputUrl, run } from "./varg.mjs";
+
+const prompt =
+  process.argv[2] ?? "waves rolling onto a beach at dusk, slow dolly in";
+
+try {
+  const job = await run("/video", {
+    model: "grok_imagine_1_5_lite", // cheap and fast; "seedance_2_5" for quality
+    prompt,
+    duration: 5,
+    aspect_ratio: "16:9",
+    resolution: "480p",
+  });
+  console.log(
+    JSON.stringify({
+      url: outputUrl(job),
+      job_id: job.id,
+      cost_usd: costUsd(job),
+    }),
+  );
+} catch (err) {
+  fail(err);
+}
+```
+
+## 3. Generate a video and trim it
+
+The trim runs on varg from the video's URL. Nothing is downloaded and no local ffmpeg is needed.
+
+```js 03-generate-and-trim-video.mjs
+/**
+ * 03: generate a 5-second video, then trim it to its first 3 seconds.
+ *
+ * Run:    VARG_API_KEY=<key> node examples/api/03-generate-and-trim-video.mjs "waves at dusk"
+ * Calls:  POST /v2/video, then POST /v2/ffmpeg with model "trim". The trim runs
+ *         on varg from the video's URL: no local ffmpeg, no download.
+ * Cost:   about $0.20: $0.15 for the video (grok_imagine_1_5_lite, 480p) + $0.05 for the trim.
+ * Time:   about 1 minute.
+ * Prints: one line of JSON on stdout: {"url", "source_url", "job_id", "video_job_id", "cost_usd"}.
+ */
+import { costUsd, fail, outputUrl, run } from "./varg.mjs";
+
+const prompt =
+  process.argv[2] ?? "waves rolling onto a beach at dusk, slow dolly in";
+
+try {
+  const video = await run("/video", {
+    model: "grok_imagine_1_5_lite", // cheap and fast; "seedance_2_5" for quality
+    prompt,
+    duration: 5,
+    aspect_ratio: "16:9",
+    resolution: "480p",
+  });
+
+  // The ffmpeg tool has four models: "trim", "resize", "slice" and "ffmpeg"
+  // (any command). Trim takes `url`, `start` and `end` (or `duration`), in
+  // seconds. Add `precise: true` to re-encode for a frame-exact cut.
+  const trimmed = await run("/ffmpeg", {
+    model: "trim",
+    url: outputUrl(video),
+    start: 0,
+    end: 3,
+  });
+
+  console.log(
+    JSON.stringify({
+      url: outputUrl(trimmed),
+      source_url: outputUrl(video),
+      job_id: trimmed.id,
+      video_job_id: video.id,
+      cost_usd: costUsd(video, trimmed),
+    }),
+  );
+} catch (err) {
+  fail(err);
+}
+```
+
+## 4. Generate a video and add music
+
+The video and the music are generated at the same time. One ffmpeg command then takes the picture from the video and the sound from the music.
+
+```js 04-generate-video-with-music.mjs
+/**
+ * 04: generate a video and a music track at the same time, then put the music on the video.
+ *
+ * Run:    VARG_API_KEY=<key> node examples/api/04-generate-video-with-music.mjs "waves at dusk" "calm ambient piano"
+ * Calls:  POST /v2/video and POST /v2/music in parallel, then POST /v2/ffmpeg
+ *         with model "ffmpeg" (any ffmpeg command, run on varg from URLs).
+ * Cost:   about $0.23: $0.15 video (grok_imagine_1_5_lite, 480p) + $0.03 music (10 s) + $0.05 ffmpeg.
+ * Time:   about 1 minute.
+ * Prints: one line of JSON on stdout: {"url", "video_url", "music_url", "job_id", "cost_usd"}.
+ */
+import { costUsd, fail, outputUrl, run } from "./varg.mjs";
+
+const videoPrompt =
+  process.argv[2] ?? "waves rolling onto a beach at dusk, slow dolly in";
+const musicPrompt =
+  process.argv[3] ?? "calm ambient piano, warm pads, instrumental, no vocals";
+
+try {
+  const [video, music] = await Promise.all([
+    run("/video", {
+      model: "grok_imagine_1_5_lite", // cheap and fast; "seedance_2_5" for quality
+      prompt: videoPrompt,
+      duration: 5,
+      aspect_ratio: "16:9",
+      resolution: "480p",
+    }),
+    // Always set `duration` on music, or the model picks its own length.
+    run("/music", {
+      model: "eleven_music_v2_5",
+      prompt: musicPrompt,
+      duration: 10,
+    }),
+  ]);
+
+  // {{in_1}}, {{in_2}} and {{out_1}} are placeholders: every one used in
+  // `command` needs a key in `input_files` or `output_files`.
+  // -map 0:v -map 1:a takes the picture from the video and the sound from the
+  // music (it replaces the clip's own sound); -shortest ends with the video.
+  const final = await run("/ffmpeg", {
+    model: "ffmpeg",
+    command:
+      "-i {{in_1}} -i {{in_2}} -map 0:v -map 1:a -c:v copy -c:a aac -shortest {{out_1}}",
+    input_files: { in_1: outputUrl(video), in_2: outputUrl(music) },
+    output_files: { out_1: "with_music.mp4" },
+  });
+
+  console.log(
+    JSON.stringify({
+      url: outputUrl(final),
+      video_url: outputUrl(video),
+      music_url: outputUrl(music),
+      job_id: final.id,
+      cost_usd: costUsd(video, music, final),
+    }),
+  );
+} catch (err) {
+  fail(err);
+}
+```
+
+## 5. Estimate costs before generating
+
+`POST /estimate` prices a whole plan in one call and starts nothing. An item that comes back with `"valid": false` could not be priced: it is not free.
+
+```js 05-estimate-cost.mjs
+/**
+ * 05: price a whole plan before spending anything, and check that the balance covers it.
+ *
+ * Run:    VARG_API_KEY=<key> node examples/api/05-estimate-cost.mjs
+ * Calls:  POST /v2/estimate (batch form) and GET /v2/billing/balance. Both are
+ *         free and start nothing. A single request is priced by sending its
+ *         create body plus "tool": {"tool": "video", "model": ..., "duration": 5}.
+ * Cost:   $0.
+ * Time:   1 to 2 seconds.
+ * Prints: one line of JSON on stdout: {"total_usd", "total_credits",
+ *         "available_credits", "fits", "items"}. 1 credit = $0.01.
+ */
+import { api, fail, log } from "./varg.mjs";
+
+// The plan of example 04 plus a trim. Each item is the body of the create
+// request, split into `tool`, `model` and `params`. Inputs that do not exist
+// yet (the video to trim) are priced with a placeholder URL.
+const plan = [
+  {
+    tool: "video",
+    model: "grok_imagine_1_5_lite",
+    params: { prompt: "waves at dusk", duration: 5, resolution: "480p" },
+  },
+  {
+    tool: "music",
+    model: "eleven_music_v2_5",
+    params: { prompt: "calm ambient piano", duration: 10 },
+  },
+  {
+    tool: "ffmpeg",
+    model: "trim",
+    params: { url: "https://example.com/video.mp4", start: 0, end: 3 },
+  },
+  {
+    tool: "ffmpeg",
+    model: "ffmpeg",
+    params: {
+      command:
+        "-i {{in_1}} -i {{in_2}} -map 0:v -map 1:a -c:v copy -c:a aac -shortest {{out_1}}",
+      input_files: {
+        in_1: "https://example.com/video.mp4",
+        in_2: "https://example.com/music.mp3",
+      },
+      output_files: { out_1: "with_music.mp4" },
+    },
+  },
+];
+
+try {
+  const [estimate, balance] = await Promise.all([
+    api("POST", "/estimate", { items: plan }),
+    api("GET", "/billing/balance"),
+  ]);
+
+  // An item the API cannot price comes back with valid: false and 0 credits.
+  // Do not read that as "free": stop and fix the item.
+  const invalid = estimate.items.filter((item) => item.valid === false);
+  if (invalid.length > 0) {
+    const reasons = invalid.map(
+      (item) => `${item.model || "(no model)"}: ${item.code} ${item.message}`,
+    );
+    throw new Error(`the plan cannot be priced: ${reasons.join("; ")}`);
+  }
+
+  for (const item of estimate.items) {
+    log(
+      `${item.capability} ${item.model}: $${item.usd} (${item.credits} credits)`,
+    );
+  }
+  const fits = balance.available >= estimate.total_credits;
+  log(
+    `total $${estimate.total_usd}, available ${balance.available} credits: ${fits ? "fits" : "top up first"}`,
+  );
+
+  console.log(
+    JSON.stringify({
+      total_usd: estimate.total_usd,
+      total_credits: estimate.total_credits,
+      available_credits: balance.available,
+      fits,
+      items: estimate.items.map(({ capability, model, credits, usd }) => ({
+        tool: capability,
+        model,
+        credits,
+        usd,
+      })),
+    }),
+  );
+} catch (err) {
+  fail(err);
+}
+```
+
+To price a single request, send its create body plus `tool`:
+
+```bash
+curl -s -X POST https://api.varg.ai/v2/estimate \
+  -H "Authorization: Bearer $VARG_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"tool": "video", "model": "grok_imagine_1_5_lite", "prompt": "waves at dusk", "duration": 5, "resolution": "480p"}'
+# {"valid": true, "model": "grok_imagine_1_5_lite", "tool": "video",
+#  "pricing": {"user_price_cents": 15, "user_price_usd": 0.15}}
+```
+
+## 6. Recover from a failed job
+
+```js 06-recover-from-failure.mjs
+/**
+ * 06: recover from a failed job without paying twice.
+ *
+ * Run:    VARG_API_KEY=<key> node examples/api/06-recover-from-failure.mjs "waves at dusk" [idempotency-key]
+ * Calls:  POST /v2/video, GET /v2/jobs/{id}?wait=30, and POST /v2/jobs/{id}/retry when a failure is worth retrying.
+ * Cost:   about $0.15 (grok_imagine_1_5_lite, 5 s, 480p). A failed job costs nothing, and so does a refused one.
+ * Time:   30 to 40 seconds, longer when it retries.
+ * Prints: one line of JSON on stdout: {"url", "job_id", "cost_usd", "retries"}.
+ *         On a failure it cannot recover from: one line on stderr and exit code 1.
+ *
+ * Three rules keep this from charging twice:
+ *   1. A request that got no answer is resent with the SAME Idempotency-Key (createJob does it).
+ *      Run this script again with the key it printed and it picks up the same job.
+ *   2. A failed job is retried in place with POST /jobs/{id}/retry. Same job id, no new create.
+ *   3. A wait that times out does not mean the job failed. Read the job again; never resubmit it.
+ */
+import { randomUUID } from "node:crypto";
+import {
+  api,
+  costUsd,
+  createJob,
+  fail,
+  log,
+  outputUrl,
+  waitForJob,
+} from "./varg.mjs";
+
+/** attempts[].reason_code values where the same request can succeed on a second try. */
+const WORTH_RETRYING = new Set([
+  "provider_error",
+  "timeout",
+  "rate_limit",
+  "quota",
+  "model_unavailable",
+  "expired",
+]);
+// Not worth retrying unchanged: content_policy, content_privacy, prompt_too_long.
+const MAX_RETRIES = 2;
+
+const prompt =
+  process.argv[2] ?? "waves rolling onto a beach at dusk, slow dolly in";
+const idempotencyKey = process.argv[3] ?? randomUUID();
+log(
+  `Idempotency-Key: ${idempotencyKey} (pass it as the second argument to resume this exact request)`,
+);
+
+try {
+  const created = await createJob(
+    "/video",
+    {
+      model: "grok_imagine_1_5_lite",
+      prompt,
+      duration: 5,
+      aspect_ratio: "16:9",
+      resolution: "480p",
+    },
+    { idempotencyKey },
+  );
+  let job = await waitForJob(created.id);
+
+  let retries = 0;
+  while (job.status === "failed") {
+    const reason = job.attempts?.at(-1)?.reason_code ?? "unknown";
+    if (!WORTH_RETRYING.has(reason)) {
+      throw new Error(
+        `job ${job.id} failed (${reason}): ${job.error}. The same request would fail again: change the prompt and create a new job with a new Idempotency-Key. Nothing was charged.`,
+      );
+    }
+    if (retries === MAX_RETRIES) {
+      throw new Error(
+        `job ${job.id} still fails after ${MAX_RETRIES} retries (${reason}): ${job.error}. Nothing was charged. Try again later or use another model.`,
+      );
+    }
+    retries += 1;
+    log(
+      `${job.id} failed (${reason}); retry ${retries} of ${MAX_RETRIES} under the same job id`,
+    );
+    await api("POST", `/jobs/${job.id}/retry`);
+    job = await waitForJob(job.id);
+  }
+  if (job.status !== "completed") {
+    throw new Error(`job ${job.id} is ${job.status}`);
+  }
+
+  console.log(
+    JSON.stringify({
+      url: outputUrl(job),
+      job_id: job.id,
+      cost_usd: costUsd(job),
+      retries,
+    }),
+  );
+} catch (err) {
+  if (err.code === "insufficient_balance") {
+    // HTTP 402: the job was not started and nothing was charged.
+    // `details.alternatives` lists lower-cost models the balance does cover.
+    const { needed_cents, available_cents, top_up_url, alternatives } =
+      err.details ?? {};
+    log(
+      `not enough credits: needs ${needed_cents}, available ${available_cents}. Top up: ${top_up_url}`,
+    );
+    for (const alt of alternatives ?? []) {
+      log(`  fits the balance: ${alt.model} (${alt.credits} credits)`);
+    }
+  }
+  fail(err);
+}
+```
+
+## Trim and add music with curl
+
+The same two flows in the shell, with `curl` and `jq`. The input of each ffmpeg request is the `output.outputs[0].url` of the job before it.
+
+```bash
+API=https://api.varg.ai/v2
+AUTH="Authorization: Bearer $VARG_API_KEY"
+
+# Start a job and print its id. The Idempotency-Key makes a resend safe:
+# the same key returns the same job instead of starting a second one.
+create() {
+  local res
+  res=$(curl -s -X POST "$API/$1" -H "$AUTH" -H "Content-Type: application/json" \
+    -H "Idempotency-Key: $(uuidgen)" -d "$2")
+  echo "$res" | jq -er '.id // empty' || { echo "$res" >&2; return 1; }
+}
+
+# Wait for a job and print its output URL. Each read is held for up to 30 s.
+wait_job() {
+  local id=$1 job state deadline=$((SECONDS + 900))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    job=$(curl -s "$API/jobs/$id?wait=30" -H "$AUTH")
+    state=$(echo "$job" | jq -r '.status // empty' 2>/dev/null)
+    case "$state" in
+      completed) echo "$job" | jq -r '.output.outputs[0].url'; return 0 ;;
+      failed|cancelled) echo "job $id $state: $(echo "$job" | jq -r '.error')" >&2; return 1 ;;
+    esac
+    sleep 3
+  done
+  echo "job $id is still running: read it again later, do not submit it again" >&2
+  return 1
+}
+
+# Generate a 5-second video and a 10-second music track at the same time.
+VIDEO_JOB=$(create video '{"model":"grok_imagine_1_5_lite","prompt":"waves at dusk","duration":5,"aspect_ratio":"16:9","resolution":"480p"}')
+MUSIC_JOB=$(create music '{"model":"eleven_music_v2_5","prompt":"calm ambient piano, instrumental","duration":10}')
+VIDEO_URL=$(wait_job "$VIDEO_JOB")
+MUSIC_URL=$(wait_job "$MUSIC_JOB")
+
+# Trim the video to its first 3 seconds.
+TRIM_JOB=$(create ffmpeg "$(jq -n --arg url "$VIDEO_URL" \
+  '{model: "trim", url: $url, start: 0, end: 3}')")
+wait_job "$TRIM_JOB"
+
+# Put the music on the video.
+MIX_JOB=$(create ffmpeg "$(jq -n --arg video "$VIDEO_URL" --arg music "$MUSIC_URL" '{
+  model: "ffmpeg",
+  command: "-i {{in_1}} -i {{in_2}} -map 0:v -map 1:a -c:v copy -c:a aac -shortest {{out_1}}",
+  input_files: {in_1: $video, in_2: $music},
+  output_files: {out_1: "with_music.mp4"}
+}')")
+wait_job "$MIX_JOB"
+```
+
+The two request bodies on their own:
+
+<CodeGroup>
+
+```json Trim
+{
+  "model": "trim",
+  "url": "https://example.com/your-video.mp4",
+  "start": 0,
+  "end": 3
+}
+```
+
+```json Add music
+{
+  "model": "ffmpeg",
+  "command": "-i {{in_1}} -i {{in_2}} -map 0:v -map 1:a -c:v copy -c:a aac -shortest {{out_1}}",
+  "input_files": {
+    "in_1": "https://example.com/your-video.mp4",
+    "in_2": "https://example.com/your-music.mp3"
+  },
+  "output_files": { "out_1": "with_music.mp4" }
+}
+```
+
+</CodeGroup>
+
+The `https://example.com/...` URLs are placeholders. Send the `output.outputs[0].url` of the job that made the file, or any public http(s) URL.
+
+## The ffmpeg tool
+
+`POST /v2/ffmpeg` runs on varg from URLs and costs 5 credits ($0.05) a run. The `model` field picks one of four bodies:
+
+| `model` | Body | Use it to |
+|---|---|---|
+| `trim` | `url`, `start`, and `end` or `duration`, in seconds. `precise: true` re-encodes for a frame-exact cut | Cut a section |
+| `resize` | `url`, `width` and/or `height`, `fit` (`cover`, `contain`, `stretch`) | Change the size or the shape |
+| `slice` | `video_url`, and `every`, `at`, `count` or `ranges` | Split into segments |
+| `ffmpeg` | `command`, `input_files`, `output_files` | Run any ffmpeg command: add music, overlay, concatenate |
+
+The model ids are exactly `ffmpeg`, `trim`, `resize` and `slice`. In a `command`, every placeholder such as `{{in_1}}` or `{{out_1}}` needs a key of the same name in `input_files` or `output_files`. Full schema: [`POST /ffmpeg`](/api-reference/generation/run-an-ffmpeg-operation).
+
+## Waiting for a job
+
+Every create answers at once with a job that is `queued`. To wait for it, read it with the `wait` parameter:
+
+```bash
+curl -s "https://api.varg.ai/v2/jobs/$JOB_ID?wait=30" \
+  -H "Authorization: Bearer $VARG_API_KEY"
+```
+
+The request is held until the job is final or the 30 seconds are up (`wait` takes 1 to 60), then answers with the job as usual. Loop on it until `status` is final:
+
+| `status` | Final | Meaning |
+|---|---|---|
+| `queued`, `running` | no | In progress. `stage` says what it is doing. Read again |
+| `awaiting_confirmation` | paused | A multi-step job waits for `POST /jobs/{id}/confirm` |
+| `completed` | yes | The file is at `output.outputs[0].url`; `actual_cost_cents` is what was charged |
+| `failed` | yes | `error` says why. Nothing was charged. See [When a job fails](#when-a-job-fails) |
+| `cancelled` | yes | Stopped with `POST /jobs/{id}/cancel` |
+
+Three rules keep the loop safe:
+
+- **Pause after a fast answer.** If a read comes back in under 2 seconds and the job is still running, wait 3 seconds before the next one. An API version that ignores `wait` answers at once, and this keeps the loop from sending hundreds of requests.
+- **A failed read is not a failed job.** Repeat a read that ends in a network error, a `429` or a `5xx`. Only `401`, `403` and `404` mean something is wrong with the key or the job id.
+- **Never resubmit because a wait ran out.** A job that outlives your deadline is still running and will be charged when it completes. Keep its id and read it again later. A clip on `seedance_2_5` takes 3 to 6 minutes.
+
+For a server that can receive requests, `options.webhook_url` in the create body delivers the finished job instead. See [Job lifecycle](/api#job-lifecycle).
+
+## Do not pay twice
+
+Send an `Idempotency-Key` header with every create: any unique string per request you mean to make.
+
+```bash
+curl -s -X POST https://api.varg.ai/v2/video \
+  -H "Authorization: Bearer $VARG_API_KEY" \
+  -H "Idempotency-Key: 7b1f6d1e-hero-shot-take-1" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "grok_imagine_1_5_lite", "prompt": "waves at dusk", "duration": 5, "resolution": "480p"}'
+```
+
+The first request creates the job (`202`). The same key again returns the same job (`200`) and starts nothing. So when a create gets no answer, because of a dropped connection, a timeout or a `5xx`, send it again with the same key. Without a key, two identical requests sent while the first is still running start two jobs, and both are charged.
+
+A finished result is also cached: an identical request made later returns it at once with `actual_cost_cents: 0`.
+
+When the balance does not cover a job, the create answers `402 insufficient_balance` and nothing is started or charged. `error.details` carries `needed_cents`, `available_cents`, `top_up_url` and `alternatives` (lower-cost models that fit). Pass the link to the person; do not retry until they have topped up.
+
+## When a job fails
+
+A failed job was not charged (`actual_cost_cents` is 0). Its `attempts` list says why, one entry per provider route tried:
+
+```json
+{
+  "id": "job_a1b2c3d4e5f6",
+  "status": "failed",
+  "error": "Generation failed: the provider returned an error",
+  "actual_cost_cents": 0,
+  "attempts": [
+    { "n": 1, "status": "failed", "reason": "the provider returned an error", "reason_code": "provider_error" }
+  ]
+}
+```
+
+| `reason_code` | What to do |
+|---|---|
+| `provider_error`, `timeout`, `rate_limit`, `quota`, `model_unavailable`, `expired` | Retry in place, once or twice: `POST /v2/jobs/{id}/retry` re-runs the job under the same id |
+| `content_policy`, `content_privacy`, `prompt_too_long` | The same request fails again. Change the prompt or the inputs and create a new job with a new `Idempotency-Key` |
+
+```bash
+curl -s -X POST "https://api.varg.ai/v2/jobs/$JOB_ID/retry" \
+  -H "Authorization: Bearer $VARG_API_KEY"
+```
+
+`/retry` works on a `failed` or `cancelled` job. Never call it on a completed one. [Recipe 6](#6-recover-from-a-failed-job) does all of this in code.
+
+Errors on the create itself use one envelope, `{"error": {"code", "message", "details"}}`:
+
+| Status | `code` | What to do |
+|---|---|---|
+| 400, 422 | `invalid_request`, `invalid_input`, `content_rejected` | Fix the body. The message names the field |
+| 401 | `unauthorized` | Check `VARG_API_KEY` |
+| 402 | `insufficient_balance` | Nothing was charged. Give the person `details.top_up_url`, or use one of `details.alternatives` |
+| 404 | `model_not_found` | `details.did_you_mean` lists close model ids |
+| 429 | `rate_limited` | Wait `Retry-After` seconds, then send again with the same `Idempotency-Key` |
+| 503 | `model_unavailable` | Wait `Retry-After` seconds and send again, or use another model |
+
+## In an MCP client
+
+An agent that speaks MCP can skip REST. Connect the [MCP server](/mcp-server) at `https://mcp.varg.ai/mcp`: `generate_video` waits for its result, and `edit_video` trims a clip or adds audio to it in one call.

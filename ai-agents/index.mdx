@@ -3,6 +3,10 @@ title: "AI Agent Context"
 description: "Complete context for AI assistants to help users create videos with varg"
 ---
 
+<Info>
+**Start here.** To generate or edit media from code, call the REST API: [API recipes](/api/recipes) has six tested, copy-paste examples (image, video, trim, add music, estimate, recover from a failure) that run on plain Node.js. In an MCP client, connect the [MCP server](/mcp-server) at `https://mcp.varg.ai/mcp` instead. JSX/TSX rendering (`vargai/react`, `<Render>`, `<Clip>`…), which most of this page describes, is deprecated and gets no new features: generate with the API or MCP and edit with the [ffmpeg tool](#media-processing-ffmpeg).
+</Info>
+
 <Note>
 This page provides complete context for AI agents (Claude, GPT, Cursor, etc.) to help users create videos with varg. If you're a human, you might prefer the [Quickstart](/quickstart) guide.
 </Note>
@@ -401,7 +405,9 @@ export default (
 
 ## Media Processing (FFmpeg)
 
-Cloud-hosted FFmpeg for video manipulation — no local install needed. One endpoint (`POST /v2/ffmpeg`), the operation is selected by the `model` field. All operations return a job — poll `GET /v2/jobs/{id}` until `completed`.
+Cloud-hosted FFmpeg for video manipulation — no local install and no download needed. One endpoint (`POST /v2/ffmpeg`), the operation is selected by the `model` field: `trim`, `resize`, `slice` or `ffmpeg` (any command). Those four are the exact model ids. All operations return a job — wait for it with `GET /v2/jobs/{id}?wait=30` until `status` is `completed`, then read `output.outputs[0].url`.
+
+Inputs are public http(s) URLs. The `https://example.com/...` URLs below are placeholders: the input is normally the `output.outputs[0].url` of the job that made the file. Complete, tested versions of "generate a video and trim it" and "generate a video and add music" are in [API recipes](/api/recipes).
 
 ### Probe
 
@@ -411,20 +417,20 @@ Inspect a video or audio file — returns metadata synchronously (not a job).
 curl -s -X POST https://api.varg.ai/v2/files/probe \
   -H "Authorization: Bearer $VARG_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"url": "https://s3.varg.ai/files/acc_x/my-video.mp4"}'
+  -d '{"url": "https://example.com/your-video.mp4"}'
 ```
 
 Returns: `{ url, media_type, width, height, duration_ms, duration, metadata }`
 
 ### Trim
 
-Cut a segment. Provide `start` + either `end` or `duration`. Set `precise: true` for frame-accurate cuts.
+Cut a segment. Provide `start` + either `end` or `duration`, in seconds, inside the length of the clip (this example keeps the first 3 seconds). Set `precise: true` for frame-accurate cuts.
 
 ```bash
 curl -s -X POST https://api.varg.ai/v2/ffmpeg \
   -H "Authorization: Bearer $VARG_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"model": "rendi_ffmpeg_trim", "url": "https://s3.varg.ai/files/acc_x/my-video.mp4", "start": 5, "end": 15}'
+  -d '{"model": "trim", "url": "https://example.com/your-video.mp4", "start": 0, "end": 3}'
 ```
 
 ### Resize
@@ -435,7 +441,7 @@ Scale to new dimensions. At least one of `width`/`height` required. Fit modes: `
 curl -s -X POST https://api.varg.ai/v2/ffmpeg \
   -H "Authorization: Bearer $VARG_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"model": "rendi_ffmpeg_resize", "url": "https://s3.varg.ai/files/acc_x/my-video.mp4", "width": 1080, "height": 1920, "fit": "cover"}'
+  -d '{"model": "resize", "url": "https://example.com/your-video.mp4", "width": 1080, "height": 1920, "fit": "cover"}'
 ```
 
 ### Slice
@@ -446,22 +452,36 @@ Split a video into segments. Modes: `every` (interval), `at` (timestamps), `coun
 curl -s -X POST https://api.varg.ai/v2/ffmpeg \
   -H "Authorization: Bearer $VARG_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"model": "rendi_ffmpeg_slice", "video_url": "https://s3.varg.ai/files/acc_x/my-video.mp4", "every": 15, "thumbnails": true}'
+  -d '{"model": "slice", "video_url": "https://example.com/your-video.mp4", "every": 15, "thumbnails": true}'
 ```
 
 ### Custom FFmpeg Command
 
-Run any FFmpeg command. Use `{{in_N}}`/`{{out_N}}` placeholders mapped through `input_files`/`output_files`.
+Run any FFmpeg command. Use `{{in_N}}`/`{{out_N}}` placeholders mapped through `input_files`/`output_files`: every placeholder in `command` needs a key in one of them.
 
 ```bash
 curl -s -X POST https://api.varg.ai/v2/ffmpeg \
   -H "Authorization: Bearer $VARG_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "rendi_ffmpeg",
+    "model": "ffmpeg",
     "command": "-i {{in_1}} -vf eq=brightness=0.1 -c:a copy {{out_1}}",
-    "input_files": {"in_1": "https://s3.varg.ai/files/acc_x/my-video.mp4"},
+    "input_files": {"in_1": "https://example.com/your-video.mp4"},
     "output_files": {"out_1": "brightened.mp4"}
+  }'
+```
+
+Put a music track on a video (the picture from the first input, the sound from the second, cut at the end of the video):
+
+```bash
+curl -s -X POST https://api.varg.ai/v2/ffmpeg \
+  -H "Authorization: Bearer $VARG_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "ffmpeg",
+    "command": "-i {{in_1}} -i {{in_2}} -map 0:v -map 1:a -c:v copy -c:a aac -shortest {{out_1}}",
+    "input_files": {"in_1": "https://example.com/your-video.mp4", "in_2": "https://example.com/your-music.mp3"},
+    "output_files": {"out_1": "with_music.mp4"}
   }'
 ```
 
@@ -511,7 +531,7 @@ bunx vargai render video.tsx --no-cache     # Skip cache
 | Music | music_v1 | $0.15 a minute |
 | Lipsync | sync_v2 | $0.50 |
 | Lipsync | sync_v2_pro | $0.80 |
-| FFmpeg (any op) | rendi_ffmpeg* | $0.05 |
+| FFmpeg (any op) | ffmpeg, trim, resize, slice | $0.05 |
 
 A full video's price depends on the models, resolution and length you pick. Discover models and routes (no auth): `GET https://api.varg.ai/v2/models` (filter with `?tool=video`). Live price catalog (no auth): `GET https://api.varg.ai/v2/pricing`. Price any request without running it: `POST https://api.varg.ai/v2/estimate` — the response includes `resolved_model_key`, the exact route the request would run on.
 

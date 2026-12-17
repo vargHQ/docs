@@ -448,14 +448,24 @@ paths:
 
         | Model | Operation | Fields |
         |---|---|---|
-        | `rendi_ffmpeg` | Generic command | `command`, `input_files`, `output_files` |
-        | `rendi_ffmpeg_trim` | Trim | `url`, `start`, `end` or `duration`, `precise` |
-        | `rendi_ffmpeg_resize` | Resize | `url`, `width`/`height`, `fit` |
-        | `rendi_ffmpeg_slice` | Slice into segments | `video_url`, `every`/`at`/`count`/`ranges`, `codec`, `thumbnails` |
+        | `ffmpeg` | Generic command | `command`, `input_files`, `output_files` |
+        | `trim` | Trim | `url`, `start`, `end` or `duration`, `precise` |
+        | `resize` | Resize | `url`, `width`/`height`, `fit` |
+        | `slice` | Slice into segments | `video_url`, `every`/`at`/`count`/`ranges`, `codec`, `thumbnails` |
+
+        The model ids are exactly `ffmpeg`, `trim`, `resize` and `slice`.
 
         Generic commands use placeholder references, e.g.
         `-i {{in_1}} -t 5 {{out_1}}` with `input_files` mapping `in_1` to a URL
-        and `output_files` mapping `out_1` to an output filename.
+        and `output_files` mapping `out_1` to an output filename. Every
+        placeholder in `command` needs a key in `input_files` or `output_files`.
+
+        Inputs are public http(s) URLs, normally the `output.outputs[0].url` of
+        an earlier job (the URLs in the examples are placeholders). Each run
+        costs 5 credits ($0.05).
+
+        Runnable examples (generate a video and trim it, add music to a video):
+        https://docs.varg.ai/api/recipes
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/WorkspaceId"
@@ -467,38 +477,47 @@ paths:
               $ref: "#/components/schemas/FfmpegRequest"
             examples:
               trim:
-                summary: Trim a video
+                summary: Trim a video to its first 3 seconds
                 value:
-                  model: rendi_ffmpeg_trim
-                  url: https://s3.varg.ai/files/acc_x/video.mp4
-                  start: 2.5
-                  duration: 5
-                  precise: true
+                  model: trim
+                  url: https://example.com/your-video.mp4
+                  start: 0
+                  end: 3
               resize:
                 summary: Resize to 9:16
                 value:
-                  model: rendi_ffmpeg_resize
-                  url: https://s3.varg.ai/files/acc_x/video.mp4
+                  model: resize
+                  url: https://example.com/your-video.mp4
                   width: 1080
                   height: 1920
                   fit: cover
               slice:
                 summary: Slice every 10 seconds
                 value:
-                  model: rendi_ffmpeg_slice
-                  video_url: https://s3.varg.ai/files/acc_x/long.mp4
+                  model: slice
+                  video_url: https://example.com/your-long-video.mp4
                   every: 10
                   codec: copy
                   thumbnails: true
               command:
                 summary: Generic ffmpeg command
                 value:
-                  model: rendi_ffmpeg
+                  model: ffmpeg
                   command: "-i {{in_1}} -vf scale=1280:720 -c:a copy {{out_1}}"
                   input_files:
-                    in_1: https://s3.varg.ai/files/acc_x/video.mp4
+                    in_1: https://example.com/your-video.mp4
                   output_files:
                     out_1: resized.mp4
+              add_music:
+                summary: Put a music track on a video
+                value:
+                  model: ffmpeg
+                  command: "-i {{in_1}} -i {{in_2}} -map 0:v -map 1:a -c:v copy -c:a aac -shortest {{out_1}}"
+                  input_files:
+                    in_1: https://example.com/your-video.mp4
+                    in_2: https://example.com/your-music.mp3
+                  output_files:
+                    out_1: with_music.mp4
       responses:
         "202":
           $ref: "#/components/responses/JobAccepted"
@@ -7621,7 +7640,7 @@ components:
       properties:
         model:
           type: string
-          const: rendi_ffmpeg
+          const: ffmpeg
         command:
           type: string
           description: "ffmpeg args with `{{in_N}}` / `{{out_N}}` placeholders"
@@ -7644,7 +7663,7 @@ components:
       properties:
         model:
           type: string
-          const: rendi_ffmpeg_trim
+          const: trim
         url:
           type: string
           format: uri
@@ -7666,7 +7685,7 @@ components:
       properties:
         model:
           type: string
-          const: rendi_ffmpeg_resize
+          const: resize
         url:
           type: string
           format: uri
@@ -7689,7 +7708,7 @@ components:
       properties:
         model:
           type: string
-          const: rendi_ffmpeg_slice
+          const: slice
         video_url:
           type: string
           format: uri
