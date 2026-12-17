@@ -5,6 +5,10 @@ description: "varg command-line interface"
 
 The varg CLI provides commands for authentication, rendering, and quick generation.
 
+<Tip>
+Writing a script or a service? Call the API instead of the CLI: `POST /v2/video` starts a job, `GET /v2/jobs/{id}?wait=30` waits for it, and `POST /v2/ffmpeg` trims or mixes the result on varg, with no local ffmpeg. [API recipes](/api/recipes) has six tested scripts for plain Node.js and curl. The CLI is for a person at a terminal and needs Bun.
+</Tip>
+
 ## Installation
 
 The CLI is included with the `vargai` package:
