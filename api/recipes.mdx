@@ -8,11 +8,11 @@ Six complete scripts for the tasks people and agents ask for first. They call `h
 | Task | Script | Endpoints | Cost and time |
 |---|---|---|---|
 | [Generate an image](#1-generate-an-image) | `01-generate-image.mjs` | `POST /image` | about $0.05, 15 to 25 s |
-| [Generate a video and get its URL](#2-generate-a-video-and-get-its-url) | `02-generate-video.mjs` | `POST /video` | about $0.15, 30 to 40 s |
-| [Generate a video and trim it](#3-generate-a-video-and-trim-it) | `03-generate-and-trim-video.mjs` | `POST /video`, `POST /ffmpeg` with `model: "trim"` | about $0.20, 1 min |
-| [Generate a video and add music](#4-generate-a-video-and-add-music) | `04-generate-video-with-music.mjs` | `POST /video`, `POST /music`, `POST /ffmpeg` with `model: "ffmpeg"` | about $0.23, 1 min |
+| [Generate a video and get its URL](#2-generate-a-video-and-get-its-url) | `02-generate-video.mjs` | `POST /video` | about $0.10, 30 to 40 s |
+| [Generate a video and trim it](#3-generate-a-video-and-trim-it) | `03-generate-and-trim-video.mjs` | `POST /video`, `POST /ffmpeg` with `model: "trim"` | about $0.15, 1 min |
+| [Generate a video and add music](#4-generate-a-video-and-add-music) | `04-generate-video-with-music.mjs` | `POST /video`, `POST /music`, `POST /ffmpeg` with `model: "ffmpeg"` | about $0.18, 1 min |
 | [Estimate costs before generating](#5-estimate-costs-before-generating) | `05-estimate-cost.mjs` | `POST /estimate`, `GET /billing/balance` | free, 1 to 2 s |
-| [Recover from a failed job](#6-recover-from-a-failed-job) | `06-recover-from-failure.mjs` | `POST /jobs/{id}/retry` | about $0.15 |
+| [Recover from a failed job](#6-recover-from-a-failed-job) | `06-recover-from-failure.mjs` | `POST /jobs/{id}/retry` | about $0.10 |
 
 Source and tests: [github.com/vargHQ/sdk/tree/main/examples/api](https://github.com/vargHQ/sdk/tree/main/examples/api). Prefer the shell? See [the same flow with curl](#trim-and-add-music-with-curl).
 
@@ -278,7 +278,7 @@ try {
  *
  * Run:    VARG_API_KEY=<key> node examples/api/02-generate-video.mjs "waves at dusk"
  * Calls:  POST /v2/video, then GET /v2/jobs/{id}?wait=30 until the job is final.
- * Cost:   about $0.15 (15 credits) for 5 s at 480p with grok_imagine_1_5_lite.
+ * Cost:   about $0.10 (10 credits) for 5 s at 480p with grok_imagine_1_5_lite.
  * Time:   30 to 40 seconds. seedance_2_5, the high-quality default, takes 3 to 6
  *         minutes and costs about $2.10 for 5 s at 720p; the same code waits for it.
  * Prints: one line of JSON on stdout: {"url", "job_id", "cost_usd"}. Progress goes to stderr.
@@ -319,7 +319,7 @@ The trim runs on varg from the video's URL. Nothing is downloaded and no local f
  * Run:    VARG_API_KEY=<key> node examples/api/03-generate-and-trim-video.mjs "waves at dusk"
  * Calls:  POST /v2/video, then POST /v2/ffmpeg with model "trim". The trim runs
  *         on varg from the video's URL: no local ffmpeg, no download.
- * Cost:   about $0.20: $0.15 for the video (grok_imagine_1_5_lite, 480p) + $0.05 for the trim.
+ * Cost:   about $0.15: $0.10 for the video (grok_imagine_1_5_lite, 480p) + $0.05 for the trim.
  * Time:   about 1 minute.
  * Prints: one line of JSON on stdout: {"url", "source_url", "job_id", "video_job_id", "cost_usd"}.
  */
@@ -372,7 +372,7 @@ The video and the music are generated at the same time. One ffmpeg command then 
  * Run:    VARG_API_KEY=<key> node examples/api/04-generate-video-with-music.mjs "waves at dusk" "calm ambient piano"
  * Calls:  POST /v2/video and POST /v2/music in parallel, then POST /v2/ffmpeg
  *         with model "ffmpeg" (any ffmpeg command, run on varg from URLs).
- * Cost:   about $0.23: $0.15 video (grok_imagine_1_5_lite, 480p) + $0.03 music (10 s) + $0.05 ffmpeg.
+ * Cost:   about $0.18: $0.10 video (grok_imagine_1_5_lite, 480p) + $0.03 music (10 s) + $0.05 ffmpeg.
  * Time:   about 1 minute.
  * Prints: one line of JSON on stdout: {"url", "video_url", "music_url", "job_id", "cost_usd"}.
  */
@@ -543,7 +543,7 @@ curl -s -X POST https://api.varg.ai/v2/estimate \
  *
  * Run:    VARG_API_KEY=<key> node examples/api/06-recover-from-failure.mjs "waves at dusk" [idempotency-key]
  * Calls:  POST /v2/video, GET /v2/jobs/{id}?wait=30, and POST /v2/jobs/{id}/retry when a failure is worth retrying.
- * Cost:   about $0.15 (grok_imagine_1_5_lite, 5 s, 480p). A failed job costs nothing, and so does a refused one.
+ * Cost:   about $0.10 (grok_imagine_1_5_lite, 5 s, 480p). A failed job costs nothing, and so does a refused one.
  * Time:   30 to 40 seconds, longer when it retries.
  * Prints: one line of JSON on stdout: {"url", "job_id", "cost_usd", "retries"}.
  *         On a failure it cannot recover from: one line on stderr and exit code 1.
@@ -752,7 +752,7 @@ curl -s "https://api.varg.ai/v2/jobs/$JOB_ID?wait=30" \
   -H "Authorization: Bearer $VARG_API_KEY"
 ```
 
-The request is held until the job is final or the 30 seconds are up (`wait` takes 1 to 60), then answers with the job as usual. Loop on it until `status` is final:
+The request is held until the job is final or the 30 seconds are up (`wait` takes 1 to 50), then answers with the job as usual. Loop on it until `status` is final:
 
 | `status` | Final | Meaning |
 |---|---|---|

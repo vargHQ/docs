@@ -13,14 +13,38 @@ info:
     Unified REST API for AI media generation at `api.varg.ai/v2`.
 
     One API key, ~80 models across 8 providers, async jobs, stable output URLs
-    on `s3.varg.ai`, files with lineage, and transparent credit billing
-    (1 credit = 1 cent = $0.01).
+    on `s3.varg.ai`, files with lineage, and transparent billing: 1 credit =
+    1 cent = $0.01, and models are priced pass-through — you pay what the
+    provider charges, no markup. Every amount comes as integer credits
+    (`*_cents` / `credits` fields) and as dollars (`*_usd` fields).
 
     **The async job pattern:** every generation request returns `202 Accepted`
-    with a job object (`status: queued`). Poll `GET /jobs/{id}` until the job
-    reaches a terminal status (`completed`, `failed`, or `cancelled`), then read
-    `output.outputs[0].url`. Alternatively, set `options.webhook_url` in the
-    request to receive an HMAC-signed callback when the job finishes.
+    with a job object (`status: queued`). Read `GET /jobs/{id}?wait=50` in a
+    loop until the job reaches a terminal status (`completed`, `failed`, or
+    `cancelled`), then read `output.outputs[0].url`: with `wait` the request
+    itself waits for the job, so the loop needs no sleep of its own.
+    Alternatively, set `options.webhook_url` in the request to receive an
+    HMAC-signed callback when the job finishes.
+
+    **Do not pay twice:** send an `Idempotency-Key` header with every create
+    request and resend the same key when a request died on the network: the
+    same key returns the same job. A job that is still running is collected
+    with `GET /jobs/{id}`, never by sending the create request again.
+
+    **Recipes:** complete, runnable examples (generate an image, a video, trim
+    it, add music, estimate first, recover a failed job) are at
+    https://docs.varg.ai/api/recipes and in
+    https://github.com/vargHQ/sdk/tree/main/examples/api (plain `fetch`,
+    Node.js 18+ or Bun).
+
+    **Rate limits** (sliding one-minute windows; a `429` carries `Retry-After`
+    and `X-RateLimit-*`):
+    - every request with an API key or session: 1,200 a minute per credential;
+    - every request without one: 120 a minute per IP;
+    - job submits: 60 a minute per key (300 across a team);
+    - keyless search (`GET /skills/search`): 3 a minute per IP, then
+      `429 sign_in_required` — sign in (`vargai login`) or send a key to keep
+      searching.
 servers:
   - url: https://api.varg.ai/v2
 security:
@@ -42,6 +66,10 @@ tags:
     description: Browse and apply reusable parameter values — voices, styles
   - name: Templates
     description: Browse, publish, use and render community templates
+  - name: Skills
+    description: Search and publish to varg how to — agent skills, components and tutorials for AI video
+  - name: Ads
+    description: Ads read from public ad libraries, by product category, with their public signals
   - name: Pricing
     description: Estimate costs and browse the price catalog
   - name: Billing
@@ -224,7 +252,12 @@ paths:
         visual timeline with timestamps, speech transcript, and on-screen text.
         Powered by `video-analyze` (the only model — `model` may be omitted).
 
-        Max video size 100MB. Analysis settles in 5-15s; identical requests are
+        `video_url` is a direct link to a video file (max 100MB) or a public
+        YouTube video link (`youtube.com/watch?v=…`, `youtu.be/…`, Shorts),
+        of which the first 10 minutes are analyzed. A link to a page on
+        Instagram, TikTok, X, Facebook or another video site is refused with
+        422: download the video, upload it (`POST /v2/files`) and pass the
+        file's URL. Analysis settles in 5-15s; identical requests are
         served from the result cache and are free. The report is delivered
         inline in the job output (`output.outputs[0].data`) — no file is
         created.
@@ -453,19 +486,17 @@ paths:
         | `resize` | Resize | `url`, `width`/`height`, `fit` |
         | `slice` | Slice into segments | `video_url`, `every`/`at`/`count`/`ranges`, `codec`, `thumbnails` |
 
-        The model ids are exactly `ffmpeg`, `trim`, `resize` and `slice`.
+        The model ids are exactly `ffmpeg`, `trim`, `resize` and `slice` (the
+        older `rendi_ffmpeg*` spellings are still accepted). File inputs are
+        public http(s) URLs: pass the `output.outputs[0].url` of an earlier
+        job to edit what it made, with no download in between. Each run costs
+        5 credits ($0.05). There is no separate concat, add-audio or captions
+        model: those are the generic `ffmpeg` command (see the `addMusic`
+        example).
 
         Generic commands use placeholder references, e.g.
         `-i {{in_1}} -t 5 {{out_1}}` with `input_files` mapping `in_1` to a URL
-        and `output_files` mapping `out_1` to an output filename. Every
-        placeholder in `command` needs a key in `input_files` or `output_files`.
-
-        Inputs are public http(s) URLs, normally the `output.outputs[0].url` of
-        an earlier job (the URLs in the examples are placeholders). Each run
-        costs 5 credits ($0.05).
-
-        Runnable examples (generate a video and trim it, add music to a video):
-        https://docs.varg.ai/api/recipes
+        and `output_files` mapping `out_1` to an output filename.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/WorkspaceId"
@@ -477,7 +508,11 @@ paths:
               $ref: "#/components/schemas/FfmpegRequest"
             examples:
               trim:
-                summary: Trim a video to its first 3 seconds
+                summary: Keep the first 3 seconds of a video
+                description: |
+                  `url` is any public http(s) video URL, normally the
+                  `output.outputs[0].url` of the job that made the clip.
+                  `precise: true` re-encodes for a frame-exact cut.
                 value:
                   model: trim
                   url: https://example.com/your-video.mp4
@@ -492,13 +527,24 @@ paths:
                   height: 1920
                   fit: cover
               slice:
-                summary: Slice every 10 seconds
+                summary: Slice into segments
                 value:
                   model: slice
                   video_url: https://example.com/your-long-video.mp4
-                  every: 10
                   codec: copy
-                  thumbnails: true
+              addMusic:
+                summary: Put a music track on a video
+                description: |
+                  The generic command with two inputs: the picture of the
+                  first, the sound of the second, cut to the shorter one.
+                value:
+                  model: ffmpeg
+                  command: "-i {{in_1}} -i {{in_2}} -map 0:v -map 1:a -c:v copy -c:a aac -shortest {{out_1}}"
+                  input_files:
+                    in_1: https://example.com/your-video.mp4
+                    in_2: https://example.com/your-music.mp3
+                  output_files:
+                    out_1: with_music.mp4
               command:
                 summary: Generic ffmpeg command
                 value:
@@ -508,16 +554,6 @@ paths:
                     in_1: https://example.com/your-video.mp4
                   output_files:
                     out_1: resized.mp4
-              add_music:
-                summary: Put a music track on a video
-                value:
-                  model: ffmpeg
-                  command: "-i {{in_1}} -i {{in_2}} -map 0:v -map 1:a -c:v copy -c:a aac -shortest {{out_1}}"
-                  input_files:
-                    in_1: https://example.com/your-video.mp4
-                    in_2: https://example.com/your-music.mp3
-                  output_files:
-                    out_1: with_music.mp4
       responses:
         "202":
           $ref: "#/components/responses/JobAccepted"
@@ -851,7 +887,9 @@ paths:
                               pricing_id: ppr_abc123
                               rule: { type: per_second_conditional }
                               user_price_estimate_cents: 147
+                              user_price_estimate_usd: 1.47
                               min_user_price_cents: 40
+                              min_user_price_usd: 0.4
                             ops:
                               delivery: poll
                               poll_interval_ms: 10000
@@ -941,10 +979,17 @@ paths:
       operationId: getJob
       summary: Get a job
       description: |
-        Full job view. Poll this until `status` is terminal (`completed`,
+        Full job view. Read it until `status` is terminal (`completed`,
         `failed`, or `cancelled`), then read `output.outputs[0].url`.
+
+        With `wait` the request is held until the job is terminal or paused
+        for confirmation, or the time is up, and then answers with the job as
+        usual: loop on `GET /jobs/{id}?wait=50` with no sleep in between.
+        While the job is still going the response carries `Retry-After`: how
+        many seconds to leave before the next read when polling without `wait`.
       parameters:
         - $ref: "#/components/parameters/JobId"
+        - $ref: "#/components/parameters/JobWait"
       responses:
         "200":
           description: The job
@@ -967,6 +1012,7 @@ paths:
                         started_at: "2026-07-01T10:00:01Z"
                         ended_at: "2026-07-01T10:00:09Z"
                     tool: tool_a1b2c3d4e5f6
+                    tool_key: image
                     input:
                       model: flux_schnell
                       prompt: a cat astronaut
@@ -1020,9 +1066,13 @@ paths:
       tags: [Jobs]
       operationId: getJobStatus
       summary: Get job status (lightweight)
-      description: Minimal status projection — cheaper to poll than the full job view.
+      description: |
+        Minimal status projection — cheaper to poll than the full job view. It
+        carries no `output`: read `GET /jobs/{id}` once the status is terminal.
+        Takes `wait` like `GET /jobs/{id}`.
       parameters:
         - $ref: "#/components/parameters/JobId"
+        - $ref: "#/components/parameters/JobWait"
       responses:
         "200":
           description: Status
@@ -1082,14 +1132,24 @@ paths:
                     type: [string, "null"]
                   tool:
                     type: string
-                    description: Internal tool id (e.g. `tool_2001a2b3c4d5` for video), not the `tool_key`.
+                    description: Internal tool id (e.g. `tool_2001a2b3c4d5` for video), not the tool key. Use `tool_key` to tell tools apart.
                     example: tool_2001a2b3c4d5
+                  tool_key:
+                    type: [string, "null"]
+                    description: Readable tool key (`image`, `video`, ...), as in `GET /tools`. `null` only if the tool registry could not be read.
+                    example: video
                   pricing_id:
                     type: [string, "null"]
                   estimated_cost_cents:
                     type: [integer, "null"]
                   actual_cost_cents:
                     type: [integer, "null"]
+                  estimated_cost_usd:
+                    type: [number, "null"]
+                    description: "`estimated_cost_cents` in dollars"
+                  actual_cost_usd:
+                    type: [number, "null"]
+                    description: "`actual_cost_cents` in dollars"
                   billed_units:
                     type: [object, "null"]
                     additionalProperties:
@@ -1102,6 +1162,9 @@ paths:
                   total_cost_cents:
                     type: integer
                     description: Own cost plus all children (equals own cost when `children_count` is 0)
+                  total_cost_usd:
+                    type: number
+                    description: "`total_cost_cents` in dollars"
         "400":
           description: "Invalid job id: must start with `job_` (`invalid_request`)"
           content:
@@ -1189,7 +1252,12 @@ paths:
       tags: [Jobs]
       operationId: retryJob
       summary: Retry a failed job
-      description: Only `failed` or `cancelled` jobs can be retried. Re-reserves the estimated cost.
+      description: |
+        Only `failed` or `cancelled` jobs can be retried; the job keeps its id.
+        Re-reserves the estimated cost. A `completed` job answers `409
+        conflict` and is left as it is: its result is in `output.outputs`, and
+        another take is a new job (`options.cache: false` skips the cached
+        result). A failed job was not charged, so a retry is the only charge.
       parameters:
         - $ref: "#/components/parameters/JobId"
       responses:
@@ -1251,6 +1319,9 @@ paths:
                       charged_cents: 12
                       run_charged_cents: 12
                       run_held_cents: 0
+                      charged_usd: 0.12
+                      run_charged_usd: 0.12
+                      run_held_usd: 0
                       settled: true
                       attribution:
                         source: { key: api, label: API }
@@ -1268,10 +1339,14 @@ paths:
                           estimated_cents: 12
                           charged_cents: 12
                           held_cents: 0
+                          estimated_usd: 0.12
+                          charged_usd: 0.12
+                          held_usd: 0
                           charges:
                             - id: txn_abc123
                               posted_at: "2026-07-01T10:02:10Z"
                               amount_cents: 12
+                              amount_usd: 0.12
                               billed_units: { seconds: 5 }
                     meta:
                       definition_version: "1"
@@ -3564,7 +3639,8 @@ paths:
       summary: Get the price catalog (public)
       description: |
         The full model catalog with per-provider price estimates, grouped by
-        tool. No authentication required.
+        tool. No authentication required. Prices are pass-through: what the
+        provider charges, rounded up to the cent.
       security: []
       responses:
         "200":
@@ -3600,6 +3676,10 @@ paths:
                                 type: [string, "null"]
                               user_price_estimate_cents:
                                 type: [integer, "null"]
+                                description: Worst-case price in credits (pass-through provider price)
+                              user_price_estimate_usd:
+                                type: [number, "null"]
+                                description: "`user_price_estimate_cents` in dollars"
 
   # ── Billing ────────────────────────────────────────────────────────────────
   /billing/balance:
@@ -3608,9 +3688,10 @@ paths:
       operationId: getBalance
       summary: Get balance
       description: |
-        Balance breakdown in cents (credits). `available` = total − reserved.
-        `reserved` is held by in-flight jobs and is committed on completion or
-        released on failure.
+        Balance breakdown in credits (1 credit = 1 cent = $0.01), each with a
+        `*_usd` twin in dollars. `available` = total − reserved. `reserved` is
+        held by in-flight jobs and is committed on completion or released on
+        failure.
       responses:
         "200":
           description: Balance
@@ -3644,6 +3725,31 @@ paths:
                   total_balance:
                     type: integer
                     example: 8500
+                  subscription_balance_usd:
+                    type: number
+                    example: 50
+                  rollover_balance_usd:
+                    type: number
+                    example: 20
+                  onetime_balance_usd:
+                    type: number
+                    example: 15
+                  reserved_usd:
+                    type: number
+                    example: 3
+                  available_usd:
+                    type: number
+                    example: 82
+                  total_balance_usd:
+                    type: number
+                    example: 85
+                  currency:
+                    type: string
+                    enum: [usd]
+                  credit_value_usd:
+                    type: number
+                    description: The value of one credit in dollars — always 0.01
+                    example: 0.01
         "401":
           $ref: "#/components/responses/Unauthorized"
 
@@ -3689,6 +3795,9 @@ paths:
                           type: string
                         cost_cents:
                           type: integer
+                        cost_usd:
+                          type: number
+                          description: "`cost_cents` in dollars"
                         billing_type:
                           type: string
                           example: metered
@@ -3702,6 +3811,9 @@ paths:
                   total_cents:
                     type: integer
                     description: Sum of `cost_cents` over the returned rows (limited by `limit`), not the lifetime total
+                  total_usd:
+                    type: number
+                    description: "`total_cents` in dollars"
         "401":
           $ref: "#/components/responses/Unauthorized"
 
@@ -3746,6 +3858,9 @@ paths:
                         amount_cents:
                           type: integer
                           example: -150
+                        amount_usd:
+                          type: number
+                          example: -1.5
                         type:
                           type: string
                           example: job_charge
@@ -3760,6 +3875,8 @@ paths:
                           example: onetime
                         balance_after_cents:
                           type: integer
+                        balance_after_usd:
+                          type: number
                         billed_units:
                           type: [object, "null"]
                         job_id:
@@ -3777,6 +3894,46 @@ paths:
                           type: string
                   total:
                     type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /credits:
+    get:
+      tags: [Billing]
+      operationId: getCredits
+      summary: Get lifetime credits and usage (USD)
+      description: |
+        The OpenRouter `GET /api/v1/credits` shape, in dollars. `total_credits`
+        is every dollar ever put on the account (purchases, plan grants,
+        refunds); `total_usage` every dollar spent on jobs. `balance` is what
+        is spendable right now (expired credits and holds excluded), so it can
+        be less than `total_credits − total_usage`. The platform fee paid at
+        checkout is not part of `total_credits`.
+      responses:
+        "200":
+          description: Credits and usage
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [total_credits, total_usage, balance, currency]
+                    properties:
+                      total_credits:
+                        type: number
+                        example: 120
+                      total_usage:
+                        type: number
+                        example: 37.42
+                      balance:
+                        type: number
+                        example: 82.58
+                      currency:
+                        type: string
+                        enum: [usd]
         "401":
           $ref: "#/components/responses/Unauthorized"
 
@@ -4153,6 +4310,1152 @@ paths:
                       - type: "null"
         "401":
           $ref: "#/components/responses/Unauthorized"
+
+  /mcp/events:
+    post:
+      tags: [Skills]
+      operationId: reportMcpCalls
+      summary: The MCP server reports finished tool calls
+      description: |
+        Sent by the varg MCP servers (mcp.varg.ai and the stdio server) after each tool call,
+        one event or a batch of up to 50, with the caller's own Bearer. Stored as daily
+        aggregates (tool, the MCP client's name, transport, how the caller authenticated,
+        success and duration) and as one `mcp_tool_called` analytics event per call under the
+        caller's account. No arguments, prompt or job id are kept. Other clients need not call it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/McpCallEvent"
+                - type: object
+                  required: [events]
+                  properties:
+                    events: { type: array, minItems: 1, maxItems: 50, items: { $ref: "#/components/schemas/McpCallEvent" } }
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema: { type: object, properties: { accepted: { type: integer } } }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /mcp/report:
+    get:
+      tags: [Skills]
+      operationId: mcpCallReport
+      summary: MCP tool calls by day, tool and agent
+      description: |
+        Tool calls the MCP servers reported over a range of UTC days (at most 90): per day,
+        by tool (calls, failures, average duration), by agent (`claude-code`, `cursor`,
+        `chatgpt`…), tool × agent, by transport and authentication kind, and the failure codes.
+        For a varg service key with the scope `skills:report`, or an admin's own session.
+      parameters:
+        - { name: from, in: query, required: true, schema: { type: string, format: date } }
+        - { name: to, in: query, required: true, schema: { type: string, format: date } }
+        - { name: top, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        "200":
+          description: The report
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  from: { type: string }
+                  to: { type: string }
+                  days_with_data: { type: integer }
+                  days: { type: array, items: { type: object, properties: { day: { type: string }, calls: { type: integer }, errors: { type: integer } } } }
+                  totals:
+                    type: object
+                    properties:
+                      calls: { type: integer }
+                      errors: { type: integer }
+                      by_transport: { type: object, additionalProperties: { type: integer } }
+                      by_auth: { type: object, additionalProperties: { type: integer } }
+                  tools: { type: array, items: { type: object, properties: { tool: { type: string }, calls: { type: integer }, errors: { type: integer }, avg_ms: { type: integer } } } }
+                  clients: { type: array, items: { type: object, properties: { client: { type: string }, calls: { type: integer } } } }
+                  pairs: { type: array, items: { type: object, properties: { tool: { type: string }, client: { type: string }, calls: { type: integer } } } }
+                  error_codes: { type: array, items: { type: object, properties: { tool: { type: string }, code: { type: string }, n: { type: integer } } } }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Not a skills:report service key or an admin
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /events:
+    post:
+      tags: [Analytics]
+      operationId: sendEvents
+      summary: Send product-analytics events
+      security: []
+      description: |
+        A batch of client events (1–50, at most 64 KB): what a person did on the varg how to
+        site or in the app, or a command the vargai CLI ran. The body may be sent as
+        `text/plain` (a beacon) or JSON. Unknown event names and server-only events are
+        rejected per event, never the whole batch; listed props are coerced, a bad value
+        drops that prop. The api adds the acquisition channel, device, country and a
+        daily-salted network hash — never the IP address itself. GET /v2/events/catalog lists
+        every event. A Bearer key is optional and attributes the events to its account.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EventBatch" }
+          text/plain:
+            schema: { type: string, description: "The same JSON object as text." }
+      responses:
+        "202":
+          description: Accepted (the events are written asynchronously)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accepted: { type: integer }
+                  rejected: { type: array, items: { type: object, properties: { index: { type: integer }, reason: { type: string, enum: [unknown_event, server_event] } } } }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "413":
+          description: The batch is larger than 64 KB
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /events/catalog:
+    get:
+      tags: [Analytics]
+      operationId: eventCatalog
+      summary: Every analytics event varg records
+      security: []
+      description: |
+        Event names (object_action, past tense), who may send each (`client` — the public
+        POST /v2/events; `server` — the api itself; `both`), what it means, the prop that
+        carries its number, and its props.
+      responses:
+        "200":
+          description: The catalog
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  events:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        event: { type: string }
+                        origin: { type: string, enum: [client, server, both] }
+                        doc: { type: string }
+                        value: { type: [string, "null"] }
+                        props: { type: array, items: { type: string } }
+
+  /events/report/{name}:
+    get:
+      tags: [Analytics]
+      operationId: platformReport
+      summary: Platform analytics reports
+      description: |
+        What people and agents did across varg over a range of UTC days (at most 90, default the
+        last 7): `overview` (per day, people vs agents), `skills` (per card: views, impressions,
+        clicks, copies, installs, agent reads, ratings, top channel, a traction score), `channels`
+        (sessions and copy rate by acquisition channel and source — AI assistants are a channel),
+        `searches` (top queries, the ones with no results), `agents` (MCP tool calls, searches and
+        reads by agent), `models` (generations by model and provider: requested, completed, failed,
+        cost), `ratings` (the newest skill ratings with comments), `recent` (raw events) and
+        `digest` (the daily Telegram summary as text), `visitors` (distinct people vs agents vs
+        bots per day and surface, engaged people, agents and bots by name) and `growth` (the signup
+        cohort of the range: signups, accounts that tried a generation, got a first result, were
+        stopped by credits or paid, by first-touch source and by week, with the range's card
+        payments and credits spent; aggregates only). For a varg service key with the scope
+        `skills:report`, or an admin's own session.
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string, enum: [overview, skills, channels, searches, agents, models, ratings, recent, digest, visitors, growth] } }
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+        - { name: top, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 50 } }
+        - { name: sort, in: query, description: "skills only", schema: { type: string, enum: [score, views, copies, installs, agent_reads, ctr, rating], default: score } }
+        - { name: kind, in: query, description: "skills only: one card kind", schema: { type: string } }
+        - { name: event, in: query, description: "recent only: one event name", schema: { type: string } }
+        - { name: limit, in: query, description: "recent and ratings", schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+      responses:
+        "200":
+          description: The report (its shape depends on the name)
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Not a report key or an admin
+        "404":
+          description: Unknown report name
+
+  /feedback:
+    post:
+      tags: [Account]
+      operationId: sendFeedback
+      summary: Send feedback about varg
+      description: |
+        Product feedback: a bug, an idea, praise, a complaint. Saved and
+        delivered to the varg team. Agents may send it on the user's behalf
+        (the varg MCP `send_feedback` tool does). To rate one generated file,
+        use `POST /files/{id}/feedback` instead.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message]
+              properties:
+                kind:
+                  type: string
+                  enum: [bug, idea, praise, complaint, other]
+                  default: other
+                message:
+                  type: string
+                  minLength: 1
+                  maxLength: 4000
+                rating:
+                  type: integer
+                  minimum: 1
+                  maximum: 5
+                source:
+                  type: string
+                  maxLength: 32
+                  description: Where it was sent from (`mcp`, `api`, `app`). Default `api`.
+                client:
+                  type: string
+                  maxLength: 128
+                  description: The client app, e.g. `claude-ai`. Defaults to the OAuth client id.
+                job_id:
+                  type: string
+                  description: The job the feedback is about.
+                file_id:
+                  type: string
+                  description: The file the feedback is about.
+                model:
+                  type: string
+                  description: The model the feedback is about.
+                context:
+                  type: object
+                  additionalProperties: true
+                  description: Free-form extras (tool name, error text). At most 8000 bytes of JSON.
+      responses:
+        "201":
+          description: Feedback saved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  kind:
+                    type: string
+                  message:
+                    type: string
+                  rating:
+                    type: [integer, "null"]
+                  job_id:
+                    type: [string, "null"]
+                  file_id:
+                    type: [string, "null"]
+                  model:
+                    type: [string, "null"]
+                  notified:
+                    type: boolean
+                    description: Whether the push to the varg team went out.
+                  created_at:
+                    type: string
+                    format: date-time
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  # ── ad library (Find Winning Ads) ───────────────────────────────────────────
+  /ads/search:
+    get:
+      tags: [Ads]
+      operationId: searchAds
+      summary: Ads running in a product category
+      description: |
+        Ads from the Meta Ad Library for what you sell: type the product (`q`)
+        or name a category. Each ad has its own opening line (`hook`), the
+        reason to buy it sells, and public signals: days running, how many
+        ads share its creative, EU reach where the library publishes it, and
+        the link to the ad's page in the library. These signals are not spend
+        and not sales; nobody outside the advertiser knows those. `trends`
+        lists new ads that already run in several copies.
+
+        The ads are read by a third-party data service on a schedule; a
+        request here never calls it. An ad may carry its poster
+        (`posterUrl`) and its video (`previewVideoUrl`), copied to varg
+        storage. Public,
+        no key. The body uses the Find Winning Ads site's field names
+        (camelCase).
+      security: []
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 200 }
+          description: 'What you sell, in your words ("vitamin C serum", "a language app"). Matched to one category; a miss or a tie returns a null category and every category.'
+        - name: category
+          in: query
+          schema: { type: string }
+          description: "A category slug from `GET /ads/library` (`skincare-beauty`, `finance-apps`, …). Wins over `q`."
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 24, default: 8 }
+      responses:
+        "200":
+          description: Ads and early signals of the category
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  query: { type: string }
+                  category:
+                    oneOf:
+                      - $ref: "#/components/schemas/AdCategory"
+                      - type: "null"
+                  categories:
+                    type: array
+                    items: { $ref: "#/components/schemas/AdCategory" }
+                  generated: { type: string, format: date, description: The day of the latest refresh. }
+                  ads:
+                    type: array
+                    items: { $ref: "#/components/schemas/LibraryAd" }
+                  trends:
+                    type: array
+                    items: { $ref: "#/components/schemas/AdTrend" }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "404":
+          description: No such category (`unknown_category`); `details.categories` lists the slugs.
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          description: The library could not be read (`ads_unavailable`).
+
+  /ads/library:
+    get:
+      tags: [Ads]
+      operationId: getAdsLibrary
+      summary: The whole ad library
+      description: |
+        Every category with its ads and early signals, in one body. The Find
+        Winning Ads site builds its pages from it. Same sources and limits as
+        `GET /ads/search`. Public, no key.
+      security: []
+      responses:
+        "200":
+          description: Categories, ads and trends
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  generated: { type: string, format: date }
+                  categories:
+                    type: array
+                    items: { $ref: "#/components/schemas/AdCategory" }
+                  ads:
+                    type: array
+                    items: { $ref: "#/components/schemas/LibraryAd" }
+                  trends:
+                    type: array
+                    items: { $ref: "#/components/schemas/AdTrend" }
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          description: The library could not be read (`ads_unavailable`).
+
+  # ── varg how to (skills catalog) ───────────────────────────────────────────
+  /skills/search:
+    get:
+      tags: [Skills]
+      operationId: searchSkills
+      summary: Search the varg how to catalog
+      description: |
+        Hybrid search over every card on varg how to (skills.varg.ai, moving to
+        varg.ai/how-to): agent skills, video components, how-to tutorials, video
+        types, prompts and styles. Each card is indexed by its own text and by
+        the "how to …" questions it answers, so a task in plain words, in any
+        language, finds the card ("how to burn captions into a reel",
+        "субтитры для рилс"). Public, no key: 3 keyless searches a minute per IP, more signed in.
+        Answers are cached at the edge;
+        `mode: lexical` means the query vector was not ready yet.
+      security: []
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 200 }
+          description: What the person wants, in their words.
+        - name: kind
+          in: query
+          schema: { type: string }
+          description: Comma-separated kinds to keep (skill, component, how_to, video_type, prompt, style, technique, preset). Without it every kind but `preset` is searched; pass `preset` to find a concrete voice, avatar or style.
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+        - name: client
+          in: query
+          schema: { type: string, maxLength: 40 }
+          description: Optional label of who is asking (`claude-code`, `my-agent`) for the anonymous search log. Searches are logged without IP or key.
+      responses:
+        "200":
+          description: Ranked cards
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  query: { type: string }
+                  mode: { type: string, enum: [hybrid, lexical] }
+                  version: { type: string, description: Changes whenever the catalog does. }
+                  took_ms: { type: number }
+                  total: { type: integer }
+                  data:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: "#/components/schemas/SkillCard"
+                        - type: object
+                          properties:
+                            score: { type: number }
+                            matched: { type: [string, "null"], description: The indexed question that matched best. }
+        "304":
+          description: Not modified (If-None-Match)
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          description: |
+            Too many keyless searches: 3 a minute per IP (`sign_in_required`),
+            or the request limit (`rate_limited`). Sign in or send an API key
+            to keep searching; `details.retry_after` says when a keyless one
+            may run again.
+          $ref: "#/components/responses/RateLimited"
+
+  /skills/mcp:
+    post:
+      tags: [Skills]
+      operationId: howToMcp
+      summary: The varg how to MCP server (public)
+      description: |
+        A Model Context Protocol server over Streamable HTTP: stateless, JSON
+        responses, no key. Add `https://api.varg.ai/v2/skills/mcp` to any MCP
+        client. Tools: `search_how_to` (the same ranking as /v2/skills/search)
+        and `get_how_to` (a card's page as Markdown). Speaks MCP 2026-07-28
+        (no handshake: each request carries `_meta`
+        `io.modelcontextprotocol/protocolVersion` and the `MCP-Protocol-Version`,
+        `Mcp-Method` and `Mcp-Name` headers; `server/discover` lists versions)
+        and, through `initialize`, 2025-11-25 back to 2024-11-05. A legacy
+        `initialize` answers with an `Mcp-Session-Id` that only labels the client
+        for the anonymous search log. Generating and publishing are on the
+        signed-in varg MCP (mcp.varg.ai).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              description: One JSON-RPC 2.0 message or a batch.
+              oneOf:
+                - { type: object }
+                - { type: array, items: { type: object } }
+      responses:
+        "200":
+          description: The JSON-RPC response (or a batch of them)
+          content:
+            application/json:
+              schema: { type: object }
+        "202":
+          description: Only notifications were sent; no body
+        "400":
+          description: Parse error (-32700); on 2026-07-28 requests also an unsupported protocol version (-32022, `data.supported`) or headers that do not mirror the body (-32020)
+        "404":
+          description: A 2026-07-28 request for a method this server does not have (-32601)
+        "429":
+          description: More than 120 calls a minute from one IP; see Retry-After
+    get:
+      tags: [Skills]
+      operationId: howToMcpStream
+      summary: No SSE stream (405)
+      description: This server does not stream; per the MCP spec a GET is 405.
+      security: []
+      responses:
+        "405":
+          description: POST JSON-RPC instead
+    delete:
+      tags: [Skills]
+      operationId: howToMcpEndSession
+      summary: No sessions to end (405)
+      description: The server is stateless; per the MCP spec a DELETE is 405.
+      security: []
+      responses:
+        "405":
+          description: Nothing to end
+
+  /skills:
+    get:
+      tags: [Skills]
+      operationId: listSkills
+      summary: List catalog cards
+      description: Every approved card, without its page payload unless `full=1` (at most 500 cards then). Public, no key.
+      security: []
+      parameters:
+        - { name: kind, in: query, schema: { type: string }, description: Comma-separated kinds. }
+        - { name: since, in: query, schema: { type: string, format: date-time }, description: Only cards changed after this time. }
+        - { name: source, in: query, schema: { type: string, enum: [catalog, submission, preset] } }
+        - { name: category, in: query, schema: { type: string }, description: Only cards in this category. }
+        - { name: tag, in: query, schema: { type: string }, description: Only cards with this tag. }
+        - { name: publisher, in: query, schema: { type: string }, description: "Only cards by this publisher (handle or name, any case)." }
+        - { name: status, in: query, schema: { type: string, enum: [live, beta, draft, wanted] } }
+        - { name: full, in: query, schema: { type: string, enum: ["0", "1"] }, description: Add each card's `data` (the page payload). }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 5000, default: 5000 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200":
+          description: Cards
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  version: { type: string }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+                  data:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: "#/components/schemas/SkillCard"
+                        - type: object
+                          properties:
+                            data: { type: object, additionalProperties: true }
+        "304":
+          description: Not modified (If-None-Match)
+        "400":
+          $ref: "#/components/responses/ValidationError"
+
+  /skills/{kind}/{slug}:
+    get:
+      tags: [Skills]
+      operationId: getSkill
+      summary: Get one catalog card
+      security: []
+      parameters:
+        - { name: kind, in: path, required: true, schema: { type: string, enum: [skill, component, how_to, video_type, prompt, style, technique, preset] } }
+        - { name: slug, in: path, required: true, schema: { type: string }, description: "The card's slug. Append `.md` for the card as markdown: a card with its own page on the site redirects to the site's .md; a preset, a prompt, a style, a technique or a card published since the last site build renders here." }
+      responses:
+        "200":
+          description: The card with its page payload (or text/markdown for `<slug>.md`)
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SkillCard"
+                  - type: object
+                    properties:
+                      data: { type: object, additionalProperties: true }
+        "404":
+          description: No such card
+    delete:
+      tags: [Skills]
+      operationId: unpublishCard
+      summary: Unpublish a card (service keys)
+      description: Hides the card from search, lists and the site. Publishing the same kind and slug again restores it. Body `{reason?}`.
+      parameters:
+        - { name: kind, in: path, required: true, schema: { type: string } }
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Unpublished (or already hidden)
+          content:
+            application/json:
+              schema: { type: object, properties: { kind: { type: string }, slug: { type: string }, action: { type: string, enum: [unpublished, already_hidden] } } }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Not a service key
+        "404":
+          description: No such card
+
+  /skills/{kind}/{slug}/rating:
+    get:
+      tags: [Skills]
+      operationId: getSkillRating
+      summary: A card's rating summary
+      security: []
+      parameters:
+        - { name: kind, in: path, required: true, schema: { type: string, enum: [skill, component, how_to, video_type, prompt, style, technique, preset] } }
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: How many rated it, the average, and whether it worked
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  card: { type: object, properties: { kind: { type: string }, slug: { type: string } } }
+                  summary: { $ref: "#/components/schemas/RatingSummary" }
+        "404":
+          description: No such card
+    post:
+      tags: [Skills]
+      operationId: rateSkill
+      summary: Rate a card 1–5
+      security: [{}, { bearerAuth: [] }]
+      description: |
+        How well a skill, tutorial or other card worked, from a person or an agent: 1–5, did it
+        work (`yes` / `partly` / `no`), an optional comment, what it was used for and with which
+        model. One rating per rater per card; rating again updates it (200 instead of 201).
+        The rater is the signed-in person when a key or session is sent, the site visitor's
+        random id (`anon_id`) on varg.ai/how-to, otherwise the caller's network for the day plus
+        its agent name. Comments are read by the varg team, never shown publicly.
+        Limited per client IP (30 an hour by default).
+      parameters:
+        - { name: kind, in: path, required: true, schema: { type: string, enum: [skill, component, how_to, video_type, prompt, style, technique, preset] } }
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rating]
+              properties:
+                rating: { type: integer, minimum: 1, maximum: 5 }
+                worked: { type: string, enum: ["yes", partly, "no"] }
+                comment: { type: string, maxLength: 2000 }
+                task: { type: string, maxLength: 300, description: "What it was used for." }
+                model: { type: string, maxLength: 80, description: "The model generated with, if any." }
+                anon_id: { type: string, description: "The how-to site's visitor id." }
+                client: { type: string, maxLength: 40, description: "The agent's name when there is no X-Varg-Agent header." }
+      responses:
+        "201":
+          description: Rated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RatingResult" }
+        "200":
+          description: The rater's earlier rating was updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RatingResult" }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "404":
+          description: No such card
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /skills/publish:
+    post:
+      tags: [Skills]
+      operationId: publishCard
+      summary: Publish a card (the one way in)
+      description: |
+        The single entry for every card on varg how to. A varg service key
+        (scope `skills:publish`) or an admin's own session publishes any kind
+        live: upsert by `kind` + `slug`, queries written and embedded in the
+        request, searchable at once, on the site without a release. An update
+        sends only what changes; plain fields are written into `data` under the
+        kind's own field names (GET /v2/skills/format). Every write is a
+        revision (GET /v2/skills/{kind}/{slug}/history). Anyone else signed in
+        publishes a skill for review, exactly like POST /v2/skills/submissions
+        (plan quota). `dry_run: true` validates and shows the card and similar
+        cards without writing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SkillPublishInput" }
+      responses:
+        "200":
+          description: Updated, unchanged, restored or a dry run
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SkillPublishResult" }
+        "201":
+          description: Created (live) or submitted (review)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SkillPublishResult" }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Only service keys publish kinds other than skill
+        "409":
+          description: The card is a preset (written by the preset sync)
+        "429":
+          description: A person's plan quota (see POST /v2/skills/submissions)
+
+  /skills/publish/batch:
+    post:
+      tags: [Skills]
+      operationId: publishCardsBatch
+      summary: Publish up to 200 cards (service keys)
+      description: "Same as POST /v2/skills/publish for each item, one embed pass for all. A bad item fails alone (`action` is `error`)."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items: { type: array, minItems: 1, maxItems: 200, items: { $ref: "#/components/schemas/SkillPublishInput" } }
+                dry_run: { type: boolean }
+                note: { type: string, maxLength: 500 }
+      responses:
+        "200":
+          description: One result per item
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        kind: { type: string }
+                        slug: { type: string, nullable: true }
+                        action: { type: string, enum: [created, updated, unchanged, restored, dry_run, error] }
+                        error: { type: string }
+                        warnings: { type: array, items: { type: string } }
+                  embedded: { type: integer }
+                  ms: { type: integer }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Not a service key
+
+  /skills/check:
+    post:
+      tags: [Skills]
+      operationId: checkCard
+      summary: Is this card already listed?
+      description: Before publishing — the card with this kind and slug, cards with the same source URL, and the most similar cards, with a verdict (`update`, `possible_duplicate`, `new`) and a hint.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                kind: { type: string, enum: [skill, component, how_to, video_type, prompt, style, technique] }
+                slug: { type: string }
+                name: { type: string }
+                summary: { type: string }
+                source_url: { type: string, format: uri }
+      responses:
+        "200":
+          description: The verdict
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  verdict: { type: string, enum: [update, possible_duplicate, new] }
+                  slug: { type: string, nullable: true }
+                  slug_taken: { allOf: [{ $ref: "#/components/schemas/SkillCard" }], nullable: true }
+                  same_source: { type: array, items: { $ref: "#/components/schemas/SkillCard" } }
+                  similar: { type: array, items: { type: object, properties: { kind: { type: string }, slug: { type: string }, name: { type: string }, score: { type: number }, url: { type: string, nullable: true } } } }
+                  hint: { type: string }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /skills/format:
+    get:
+      tags: [Skills]
+      operationId: cardFormat
+      summary: What to send for each kind
+      description: Per kind — the site path, the `data` field names the plain fields map to, the fields the site needs, the categories in use with counts, and one example card's `data`. Public.
+      security: []
+      parameters:
+        - { name: kind, in: query, schema: { type: string, enum: [skill, component, how_to, video_type, prompt, style, technique] } }
+      responses:
+        "200":
+          description: The format
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /skills/{kind}/{slug}/history:
+    get:
+      tags: [Skills]
+      operationId: cardHistory
+      summary: A card's revisions (service keys)
+      parameters:
+        - { name: kind, in: path, required: true, schema: { type: string } }
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Newest first; `data` is the card after the change
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  kind: { type: string }
+                  slug: { type: string }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        action: { type: string, enum: [create, update, unpublish, restore] }
+                        actor: { type: string }
+                        note: { type: string, nullable: true }
+                        created_at: { type: string, format: date-time }
+                        data: { type: object, additionalProperties: true }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Not a service key or an admin
+
+  /skills/submissions:
+    post:
+      tags: [Skills]
+      operationId: publishSkill
+      summary: Publish a skill to varg how to
+      description: |
+        Sends a skill for review. It lands `pending`, invisible in search and
+        lists, and the varg team is notified. Once approved it is searchable
+        within a minute. Needs a signed-in person (a Supabase session or a
+        personal API key). Limits by plan, counted over every submission:
+        Free (no subscription, never bought credits) 1 a day, 3 in 30 days, 1
+        waiting for review at a time; Pay as you go 3 / 15 / 3; Plus 5 / 40 / 5;
+        Pro and Team 10 / 100 / 10; Max 25 / 300 / 25; Max+ and Enterprise
+        50 / 1000 / 50. Plus 5 an hour for everyone. Over a limit: 429
+        `skill_quota_exceeded` with `tier`, `window` (day, month, pending),
+        `limit`, `used`, `retry_at` and `upgrade_url`. The varg.ai form adds a captcha.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, summary, source_url]
+              properties:
+                name: { type: string, minLength: 3, maxLength: 80 }
+                summary: { type: string, minLength: 10, maxLength: 160, description: One line for the card. }
+                description: { type: string, maxLength: 3000 }
+                source_url: { type: string, format: uri, description: The skill's repo or page (https). }
+                install: { type: string, maxLength: 300, description: "The install command, e.g. `npx skills add owner/repo --skill name`." }
+                category: { type: string, maxLength: 40 }
+                tags: { type: array, items: { type: string }, maxItems: 12 }
+                agents: { type: array, items: { type: string }, maxItems: 10 }
+                use_when: { type: array, items: { type: string }, maxItems: 8 }
+                media_url: { type: string, format: uri, description: A real example of the output (https image, video or audio). }
+                publisher_name: { type: string, maxLength: 80 }
+                via: { type: string, enum: [mcp, web, api], description: "Where it was sent from: the varg MCP `publish_skill` tool, the varg.ai/how-to form, or the API (default)." }
+      responses:
+        "201":
+          description: Saved, waiting for review
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SkillSubmission"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /skills/submissions/my:
+    get:
+      tags: [Skills]
+      operationId: listMySkillSubmissions
+      summary: Your published skills and their review status
+      responses:
+        "200":
+          description: Your submissions, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SkillSubmission"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /skills/me:
+    get:
+      tags: [Skills]
+      operationId: getMySkills
+      summary: Your varg how to page
+      description: |
+        Your plan and publish quota, your submissions, the cards you saved
+        (with your notes) and what you used in the last 30 days: by day, by
+        kind, by source (MCP, web, API) and the top 10 cards. Private.
+      responses:
+        "200":
+          description: Plan, quota, submissions, saved cards, stats
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  plan:
+                    type: object
+                    properties:
+                      tier: { type: string, enum: [free, credits, plus, pro, max, max_plus, team, team_max, team_max_plus, enterprise] }
+                      label: { type: string }
+                      upgrade_url: { type: [string, "null"] }
+                  quota:
+                    type: object
+                    properties:
+                      submissions:
+                        type: object
+                        properties:
+                          day: { $ref: "#/components/schemas/SkillQuotaMeter" }
+                          month: { $ref: "#/components/schemas/SkillQuotaMeter" }
+                          pending: { $ref: "#/components/schemas/SkillQuotaMeter" }
+                      saved: { $ref: "#/components/schemas/SkillQuotaMeter" }
+                      resets_at:
+                        type: object
+                        properties:
+                          day: { type: [string, "null"], format: date-time }
+                          month: { type: [string, "null"], format: date-time }
+                  submissions: { type: array, items: { $ref: "#/components/schemas/SkillSubmission" } }
+                  saved: { type: array, items: { $ref: "#/components/schemas/SkillToolkitItem" } }
+                  stats:
+                    type: object
+                    properties:
+                      window_days: { type: integer }
+                      total_uses: { type: integer }
+                      by_kind: { type: array, items: { type: object, properties: { kind: { type: string }, uses: { type: integer } } } }
+                      by_day: { type: array, items: { type: object, properties: { date: { type: string, format: date }, uses: { type: integer } } } }
+                      via: { type: array, items: { type: object, properties: { via: { type: string }, uses: { type: integer } } } }
+                      top: { type: array, items: { $ref: "#/components/schemas/SkillToolkitItem" } }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /skills/me/toolkit:
+    get:
+      tags: [Skills]
+      operationId: getMySkillToolkit
+      summary: Your saved and most used cards, compact
+      description: Saved cards first (newest first), then the cards you used most in 90 days. What the varg MCP `my_toolkit` tool shows, one line each.
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        "200":
+          description: Toolkit
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  plan_tier: { type: string }
+                  data: { type: array, items: { $ref: "#/components/schemas/SkillToolkitItem" } }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /skills/report:
+    get:
+      tags: [Skills]
+      operationId: skillsTrafficReport
+      summary: Who searched and read what on varg how to
+      description: |
+        The anonymous search and read log over a range of UTC days (at most 90): per day,
+        by audience (agent / human / internal), by client (`via:client`, e.g. `mcp:claude-code`),
+        the top queries and the top cards. For a varg service key with the scope
+        `skills:report`, or an admin's own session. Counts are origin hits: answers served
+        from the edge cache are not counted, MCP calls always are.
+      parameters:
+        - { name: from, in: query, required: true, schema: { type: string, format: date }, description: "First UTC day, YYYY-MM-DD" }
+        - { name: to, in: query, required: true, schema: { type: string, format: date }, description: "Last UTC day, inclusive; at most 90 days after from" }
+        - { name: top, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 }, description: "How many clients, queries and cards to list" }
+      responses:
+        "200":
+          description: The report
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  from: { type: string }
+                  to: { type: string }
+                  days_with_data: { type: integer }
+                  note: { type: string }
+                  days:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        day: { type: string }
+                        searches: { type: integer }
+                        reads: { type: integer }
+                        by_audience: { $ref: "#/components/schemas/SkillsAudienceSplit" }
+                  totals:
+                    type: object
+                    properties:
+                      searches: { type: integer }
+                      reads: { type: integer }
+                      md_reads: { type: integer }
+                      by_audience: { $ref: "#/components/schemas/SkillsAudienceSplit" }
+                      by_via:
+                        type: object
+                        properties: { api: { type: integer }, mcp: { type: integer }, site: { type: integer } }
+                  clients:
+                    type: object
+                    properties:
+                      searches: { type: array, items: { $ref: "#/components/schemas/SkillsClientCount" } }
+                      reads: { type: array, items: { $ref: "#/components/schemas/SkillsClientCount" } }
+                  queries:
+                    type: array
+                    items: { type: object, properties: { q: { type: string }, n: { type: integer } } }
+                  cards:
+                    type: array
+                    items: { type: object, properties: { card: { type: string }, n: { type: integer }, md: { type: integer } } }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Not a skills:report service key or an admin
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /skills/me/search:
+    get:
+      tags: [Skills]
+      operationId: searchSkillsForMe
+      summary: Search, re-ranked for you
+      description: The public search, with the cards you saved or use often nudged up. Each hit says whether you saved it, your note, and how often you used it. Never cached.
+      parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 200 } }
+        - { name: kind, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 10 } }
+      responses:
+        "200":
+          description: Ranked cards
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  query: { type: string }
+                  mode: { type: string, enum: [hybrid, lexical] }
+                  total: { type: integer }
+                  data:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: "#/components/schemas/SkillCard"
+                        - type: object
+                          properties:
+                            score: { type: number }
+                            matched: { type: [string, "null"] }
+                            saved: { type: boolean }
+                            note: { type: [string, "null"] }
+                            uses: { type: integer }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /skills/me/saved/{kind}/{slug}:
+    put:
+      tags: [Skills]
+      operationId: saveSkill
+      summary: Save a card, with your note
+      description: Idempotent; a re-save changes the note. Saved cards per plan, Free 50 up to Max+ 5000; over it 429 `saved_limit` with `limit`, `used`, `upgrade_url`.
+      parameters:
+        - { name: kind, in: path, required: true, schema: { type: string } }
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note: { type: [string, "null"], maxLength: 500, description: "Your own lifehack for this card, e.g. \"9:16, pair with voice Rachel\"." }
+      responses:
+        "200":
+          description: Saved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  saved: { $ref: "#/components/schemas/SkillToolkitItem" }
+        "404":
+          description: No such card
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    delete:
+      tags: [Skills]
+      operationId: unsaveSkill
+      summary: Remove a saved card
+      parameters:
+        - { name: kind, in: path, required: true, schema: { type: string } }
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Removed (or was not saved)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  removed: { type: boolean }
+
+  /skills/me/usage:
+    post:
+      tags: [Skills]
+      operationId: recordSkillUsage
+      summary: Record that you opened or used a card
+      description: Feeds your stats and your personal search. 60 a minute; above that events are dropped, the answer is still 202.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, slug, action]
+              properties:
+                kind: { type: string }
+                slug: { type: string }
+                action: { type: string, enum: [open, use] }
+                via: { type: string, enum: [mcp, web, api] }
+                query: { type: string, maxLength: 200, description: The search that led here. }
+      responses:
+        "202":
+          description: Accepted
+        "404":
+          description: No such card
 
   /api-keys:
     get:
@@ -4736,6 +6039,19 @@ components:
         type: string
         pattern: "^job_"
       example: job_a1b2c3d4e5f6
+    JobWait:
+      name: wait
+      in: query
+      required: false
+      description: |
+        Seconds to hold the request while the job is still going, 1 to 50
+        (more is read as 50). The response is the same job object either way;
+        check `status`. Left out, the read answers at once.
+      schema:
+        type: number
+        minimum: 0
+        maximum: 50
+      example: 50
     FileId:
       name: id
       in: path
@@ -4995,6 +6311,240 @@ components:
         maxLength: 400
 
   schemas:
+    AdCategory:
+      type: object
+      properties:
+        slug: { type: string }
+        name: { type: string }
+        keywords:
+          type: array
+          items: { type: string }
+          description: Product words people type, lower case.
+    AdSource:
+      type: object
+      properties:
+        title: { type: string }
+        url: { type: string, format: uri }
+        publisher: { type: string }
+    LibraryAd:
+      type: object
+      description: An ad read from a public ad library. It carries public signals, never spend or sales.
+      properties:
+        id: { type: string, description: "Stable: the advertiser and the library's own id." }
+        category: { type: string }
+        brand: { type: string }
+        platform: { type: string, description: 'e.g. "Meta (Facebook, Instagram)"' }
+        year: { type: integer }
+        format: { type: string, enum: [Video, Image, Carousel, Ad] }
+        hook: { type: string, description: "The ad's own opening line, never reworded." }
+        angle: { type: string, description: "The reason to buy the ad sells, written from its text." }
+        whyItWorks:
+          type: array
+          items: { type: string }
+          description: Two or three lines on what the ad does. Not a claim that it made money.
+        posterUrl: { type: string, format: uri, description: "One still picture of the ad, on varg storage. Absent when none was copied." }
+        previewVideoUrl: { type: string, format: uri, description: "The ad's own video (mp4), on varg storage, for a muted preview on the card. Absent when none was copied." }
+        evidence:
+          type: object
+          properties:
+            daysRunning: { type: integer }
+            activeCopies: { type: integer, description: Ads the advertiser runs with the same creative and text. }
+            euReach: { type: integer, description: Only for ads that reached the EU. }
+            firstSeen: { type: string, format: date }
+            lastSeen: { type: string, format: date }
+            stillRunning: { type: boolean }
+            libraryUrl: { type: string, format: uri, description: "The ad's page in the library, where it can be watched." }
+            provider: { type: string }
+        source: { $ref: "#/components/schemas/AdSource" }
+        checked: { type: string, format: date }
+    AdTrend:
+      type: object
+      properties:
+        id: { type: string }
+        category: { type: string }
+        kind: { type: string, enum: [product, industry, visual] }
+        title: { type: string }
+        summary: { type: string }
+        stage: { type: string, enum: [early, rising, peak] }
+        evidence: { type: string, description: "The numbers behind the line, in words." }
+        source: { $ref: "#/components/schemas/AdSource" }
+        checked: { type: string, format: date }
+    SkillCard:
+      type: object
+      properties:
+        kind: { type: string, enum: [skill, component, how_to, video_type, prompt, style, technique, preset] }
+        slug: { type: string }
+        name: { type: string }
+        summary: { type: string }
+        category: { type: [string, "null"] }
+        tags: { type: array, items: { type: string } }
+        status: { type: string, enum: [live, beta, draft, wanted] }
+        url: { type: [string, "null"], description: The card's page. }
+        markdown: { type: [string, "null"], description: The page as markdown, for agents. }
+        media_url: { type: [string, "null"], description: A preview of the output on the CDN. }
+        format:
+          type: [string, "null"]
+          enum: [collection, tutorial, faq, comparison, recipe, preset-guide, workflow, example, effect, tool, model, wanted, prompt, style, technique, component, video_type, preset, null]
+          description: "What the card is for a person: a collection page, a tutorial, a workflow skill, a real example video, a prompt with its result… Search puts concrete formats first."
+        topics: { type: array, items: { type: string }, maxItems: 4, description: "What the card is about, most specific first (GET /v2/skills/format lists the ids)." }
+        install: { type: object, additionalProperties: { type: string }, description: Install command per agent. }
+        publisher: { type: [object, "null"], additionalProperties: true }
+        updated_at: { type: string, format: date-time }
+    SkillQuotaMeter:
+      type: object
+      properties:
+        used: { type: integer }
+        limit: { type: integer }
+    EventBatch:
+      type: object
+      required: [events]
+      properties:
+        context:
+          type: object
+          description: Shared by every event in the batch.
+          properties:
+            surface: { type: string, enum: [site, app, cli] }
+            anon_id: { type: string, description: "A random id the client keeps (6–64 of A-Z a-z 0-9 _ -)." }
+            session_id: { type: string }
+            client: { type: string, description: "cli: the agent running it, when known" }
+            client_version: { type: string }
+            internal: { type: boolean, description: "A varg team member's own visit." }
+            webdriver: { type: boolean }
+            entry:
+              type: object
+              description: How the session arrived — its first page's referrer and UTM tags.
+              properties:
+                referrer: { type: string }
+                utm_source: { type: string }
+                utm_medium: { type: string }
+                utm_campaign: { type: string }
+                landing: { type: string }
+            build: { type: string }
+            lang: { type: string }
+            tz: { type: string }
+            screen: { type: string }
+        events:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: object
+            required: [event]
+            properties:
+              id: { type: string, format: uuid, description: "Makes a retried batch a no-op." }
+              event: { type: string, description: "A client event from GET /v2/events/catalog." }
+              ts: { type: string, format: date-time }
+              path: { type: string }
+              referrer: { type: string }
+              props: { type: object, additionalProperties: true }
+    RatingSummary:
+      type: object
+      properties:
+        count: { type: integer }
+        avg: { type: [number, "null"] }
+        worked: { type: object, properties: { "yes": { type: integer }, partly: { type: integer }, "no": { type: integer } } }
+        humans: { type: integer }
+        agents: { type: integer }
+    RatingResult:
+      type: object
+      properties:
+        id: { type: string }
+        card: { type: object, properties: { kind: { type: string }, slug: { type: string }, name: { type: string } } }
+        rerate: { type: boolean }
+        summary: { $ref: "#/components/schemas/RatingSummary" }
+    McpCallEvent:
+      type: object
+      required: [tool, ok]
+      properties:
+        tool: { type: string, maxLength: 60, description: "The MCP tool name (generate_video, search_skills…)" }
+        client: { type: string, maxLength: 60, description: "The MCP client's own name from initialize, sanitized" }
+        transport: { type: string, enum: [hosted, stdio], default: hosted }
+        ok: { type: boolean }
+        ms: { type: number, minimum: 0, description: "Wall time of the call in milliseconds" }
+        error: { type: [string, "null"], maxLength: 60, description: "A short failure code when ok is false" }
+    SkillsAudienceSplit:
+      type: object
+      description: Counts by who asked. `internal` is varg's own measurement pipeline.
+      properties:
+        agent: { type: integer }
+        human: { type: integer }
+        internal: { type: integer }
+    SkillsClientCount:
+      type: object
+      properties:
+        via: { type: string, enum: [api, mcp, site], description: "Transport: the REST API, an MCP server, or the how-to site's search endpoint" }
+        client: { type: string, description: "The agent's label (claude-code, cursor, chatgpt-user…), mozilla for a browser, aeo for the pipeline" }
+        audience: { type: string, enum: [agent, human, internal] }
+        n: { type: integer }
+    SkillToolkitItem:
+      type: object
+      description: A card as your toolkit shows it.
+      properties:
+        kind: { type: string }
+        slug: { type: string }
+        name: { type: string }
+        summary: { type: string }
+        url: { type: [string, "null"] }
+        markdown: { type: [string, "null"] }
+        media_url: { type: [string, "null"] }
+        saved: { type: boolean }
+        note: { type: [string, "null"] }
+        uses: { type: integer }
+        last_used_at: { type: [string, "null"], format: date-time }
+        saved_at: { type: [string, "null"], format: date-time }
+    SkillPublishInput:
+      type: object
+      description: A card. Create needs a name and a summary (or `data` carrying them); an update sends only what changes.
+      properties:
+        kind: { type: string, enum: [skill, component, how_to, video_type, prompt, style, technique], default: skill }
+        slug: { type: string, pattern: "^[a-z0-9][a-z0-9._-]{0,159}$", description: Defaults to the name in kebab-case. }
+        name: { type: string, maxLength: 200 }
+        summary: { type: string, maxLength: 600 }
+        description: { type: string, maxLength: 20000, description: "Markdown. For a how_to, the page body." }
+        category: { type: string }
+        tags: { type: array, items: { type: string } }
+        use_when: { type: array, items: { type: string } }
+        source_url: { type: string, format: uri }
+        install: { oneOf: [{ type: string }, { type: object, additionalProperties: { type: string } }] }
+        agents: { type: array, items: { type: string } }
+        media_url: { type: string, format: uri, description: "The preview, linked as is (see mirror_media)." }
+        mirror_media: { type: boolean, description: "Copy an outside media_url to s3.varg.ai. Only for media you own or may copy; third-party media stays linked." }
+        publisher: { type: object, properties: { name: { type: string }, handle: { type: string }, url: { type: string }, avatar: { type: string }, kind: { type: string }, verified: { type: boolean } } }
+        publisher_name: { type: string }
+        status: { type: string, enum: [live, beta, draft, wanted] }
+        path: { type: string }
+        data: { type: object, additionalProperties: true, description: "The whole card as the site renders it; merged over the card built from the fields above and over the existing card." }
+        queries: { type: array, maxItems: 8, items: { type: string }, description: '"how to …" phrases; written by the API when missing' }
+        topics: { type: array, maxItems: 4, items: { type: string }, description: "Topic ids, most specific first (GET /v2/skills/format → topics); written by the API when missing" }
+        prior: { type: number, minimum: 0, maximum: 1 }
+        note: { type: string, maxLength: 500, description: The revision message. }
+        via: { type: string, enum: [mcp, web, api, routine] }
+        dry_run: { type: boolean }
+    SkillPublishResult:
+      type: object
+      properties:
+        action: { type: string, enum: [created, updated, unchanged, restored, submitted, dry_run] }
+        moderation: { type: string, enum: [approved, pending] }
+        card:
+          allOf:
+            - $ref: "#/components/schemas/SkillCard"
+            - type: object
+              properties:
+                data: { type: object, additionalProperties: true }
+        similar: { type: array, items: { type: object, properties: { kind: { type: string }, slug: { type: string }, name: { type: string }, score: { type: number }, url: { type: string, nullable: true } } } }
+        warnings: { type: array, items: { type: string } }
+    SkillSubmission:
+      type: object
+      properties:
+        id: { type: string }
+        slug: { type: string }
+        name: { type: string }
+        summary: { type: string }
+        moderation: { type: string, enum: [pending, approved, rejected] }
+        rejection_reason: { type: [string, "null"] }
+        url: { type: [string, "null"] }
+        created_at: { type: string, format: date-time }
+        reviewed_at: { type: [string, "null"], format: date-time }
     JobStatus:
       type: string
       enum: [queued, running, awaiting_confirmation, completed, failed, cancelled]
@@ -5009,6 +6559,10 @@ components:
         `awaiting_confirmation` (multi-step pipelines only): the job finished a
         step that asks for review and waits for `POST /jobs/{id}/confirm`. It
         is not terminal.
+
+        A generation awaiting content checks is reported as `queued` with
+        `moderation.status: pending` and a hold explanation in `progress_message`.
+        It cannot be dispatched. `POST /jobs/{id}/retry` retries moderation.
 
     JobStage:
       type: [string, "null"]
@@ -5051,7 +6605,7 @@ components:
           example: real person in the reference images
         reason_code:
           type: string
-          enum: [content_privacy, content_policy, quota, rate_limit, provider_error, timeout, expired, prompt_too_long]
+          enum: [content_privacy, content_policy, quota, rate_limit, provider_error, timeout, expired, prompt_too_long, model_unavailable]
         references_uploaded:
           type: integer
           description: Reference files taken into the provider's asset library
@@ -5097,7 +6651,7 @@ components:
 
     JobPricing:
       type: object
-      description: "Structured pricing. 1 credit = 1 cent = $0.01."
+      description: "Structured pricing. 1 credit = 1 cent = $0.01; pass-through provider pricing, no markup."
       properties:
         estimated:
           type: [integer, "null"]
@@ -5105,6 +6659,15 @@ components:
         actual:
           type: [integer, "null"]
           description: Charged at completion (cents). 0 for cache hits.
+        estimated_usd:
+          type: [number, "null"]
+          description: "`estimated` in dollars"
+        actual_usd:
+          type: [number, "null"]
+          description: "`actual` in dollars"
+        currency:
+          type: string
+          enum: [usd]
         billing:
           type: [string, "null"]
         cached:
@@ -5120,7 +6683,7 @@ components:
 
     Job:
       type: object
-      required: [id, status, stage, attempts, tool, input, output, error, progress_message, progress, progress_metadata, step_state, estimated_duration_ms, estimated_cost_cents, actual_cost_cents, pricing, provider, provider_model, provider_status, provider_job_id, completed_by_provider_model_id, last_attempt_provider_model_id, workspace_id, created_at, started_at, completed_at]
+      required: [id, status, stage, attempts, tool, tool_key, input, output, error, progress_message, progress, progress_metadata, step_state, estimated_duration_ms, estimated_cost_cents, actual_cost_cents, estimated_cost_usd, actual_cost_usd, pricing, provider, provider_model, provider_status, provider_job_id, completed_by_provider_model_id, last_attempt_provider_model_id, workspace_id, created_at, started_at, completed_at]
       properties:
         id:
           type: string
@@ -5129,6 +6692,12 @@ components:
           $ref: "#/components/schemas/JobStatus"
         stage:
           $ref: "#/components/schemas/JobStage"
+        moderation:
+          type: object
+          description: Present while generation is held for a retryable content-check failure. No generation provider is called until all checks pass.
+          properties:
+            status: { type: string, enum: [pending] }
+            retryable: { type: boolean, const: true }
         attempts:
           type: array
           description: Every provider tried for this job, oldest first. `provider` / `provider_model` are the newest one.
@@ -5136,8 +6705,19 @@ components:
             $ref: "#/components/schemas/JobAttempt"
         tool:
           type: string
-          description: Internal tool id (e.g. `tool_2001a2b3c4d5` for video), not the `tool_key`. Do not compare it against `GET /tools` keys.
+          description: >-
+            Internal tool id (e.g. `tool_2001a2b3c4d5` for video). It differs between
+            environments and is kept for backwards compatibility. Do not compare it
+            against `GET /tools` keys; use `tool_key`.
           example: tool_2001a2b3c4d5
+        tool_key:
+          type: [string, "null"]
+          description: >-
+            Readable tool key (`image`, `video`, `speech`, `pipeline`, ...): the key of
+            `GET /tools`, of the sugar route that created the job (`POST /video` →
+            `video`), of `GET /files?tool=` and of lineage. `null` only if the tool
+            registry could not be read.
+          example: video
         input:
           type: object
           description: The request body as submitted (model, prompt, ...)
@@ -5183,6 +6763,12 @@ components:
           type: [integer, "null"]
         actual_cost_cents:
           type: [integer, "null"]
+        estimated_cost_usd:
+          type: [number, "null"]
+          description: "`estimated_cost_cents` in dollars"
+        actual_cost_usd:
+          type: [number, "null"]
+          description: "`actual_cost_cents` in dollars"
         pricing:
           $ref: "#/components/schemas/JobPricing"
         provider:
@@ -5411,7 +6997,10 @@ components:
         video_url:
           type: string
           format: uri
-          description: Public https URL of the video to analyze. Max 100MB. MP4, MOV, WebM.
+          description: >
+            Public URL of the video file to analyze (max 100MB; MP4, MOV, WebM),
+            or a public YouTube video link (the first 10 minutes are analyzed).
+            Links to pages on other video or social sites are refused.
         prompt:
           type: string
           description: >
@@ -5813,20 +7402,26 @@ components:
           description: Whether the route maps the unified `files` input.
         pricing:
           type: object
-          required: [pricing_id, rule, user_price_estimate_cents, min_user_price_cents]
+          required: [pricing_id, rule, user_price_estimate_cents, user_price_estimate_usd, min_user_price_cents, min_user_price_usd]
           properties:
             pricing_id:
               type: [string, "null"]
             rule:
               type: [object, "null"]
               additionalProperties: true
-              description: Pricing rule (shape varies by `type`).
+              description: Pricing rule (shape varies by `type`). Amounts are the user price in cents, ready to display — apply no factor.
             user_price_estimate_cents:
               type: [number, "null"]
               description: Worst-case price in cents.
+            user_price_estimate_usd:
+              type: [number, "null"]
+              description: "`user_price_estimate_cents` in dollars"
             min_user_price_cents:
               type: [number, "null"]
               description: Cheapest case price in cents, null when the rule has no minimum.
+            min_user_price_usd:
+              type: [number, "null"]
+              description: "`min_user_price_cents` in dollars"
         ops:
           type: object
           required: [delivery, poll_interval_ms, estimated_duration_ms, max_timeout_ms]
@@ -7236,6 +8831,8 @@ components:
           format: date-time
         amount_cents:
           type: integer
+        amount_usd:
+          type: number
         billed_units:
           type: [object, "null"]
           additionalProperties: true
@@ -7269,6 +8866,12 @@ components:
         held_cents:
           type: integer
           description: Credits still held for this job
+        estimated_usd:
+          type: [number, "null"]
+        charged_usd:
+          type: number
+        held_usd:
+          type: number
         charges:
           type: array
           items:
@@ -7293,6 +8896,12 @@ components:
         run_held_cents:
           type: integer
           description: Credits still held for the run's unfinished work
+        charged_usd:
+          type: number
+        run_charged_usd:
+          type: number
+        run_held_usd:
+          type: number
         settled:
           type: boolean
           description: True when every job in the run has finished and nothing is held
@@ -7485,6 +9094,9 @@ components:
           type: string
         credits:
           type: integer
+        usd:
+          type: number
+          description: "`credits` in dollars"
         billing:
           type: string
         provider:
@@ -7576,14 +9188,22 @@ components:
           properties:
             user_price_cents:
               type: [integer, "null"]
+              description: Pass-through provider price in credits (1 credit = $0.01)
+            user_price_usd:
+              type: [number, "null"]
+              description: "`user_price_cents` in dollars"
             pricing_id:
               type: [string, "null"]
             children_user_price_cents:
               type: integer
               description: Render only. Estimated price of the sub-generations the TSX will spawn (upper bound).
+            children_user_price_usd:
+              type: number
             total_user_price_cents:
               type: integer
               description: Render only. `user_price_cents` + `children_user_price_cents`.
+            total_user_price_usd:
+              type: number
         breakdown:
           type: array
           description: Render only. Per-child line items.
@@ -7608,6 +9228,9 @@ components:
                 type: string
               credits:
                 type: integer
+              usd:
+                type: number
+                description: "`credits` in dollars"
               billing:
                 type: string
                 enum: [metered, byok, x402]
@@ -7633,6 +9256,8 @@ components:
                       type: string
         total_credits:
           type: integer
+        total_usd:
+          type: number
 
     FfmpegCommandRequest:
       type: object
@@ -7770,6 +9395,7 @@ components:
                 stage: queued
                 attempts: []
                 tool: tool_a1b2c3d4e5f6
+                tool_key: image
                 input:
                   model: flux_schnell
                   prompt: a cat astronaut
@@ -7848,26 +9474,61 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
     InsufficientBalance:
-      description: Account balance too low to reserve the estimated cost. `error.details` shows the shortfall and how much is held by running jobs.
+      description: >-
+        Account balance too low to reserve the estimated cost. Nothing is charged. `error.details` shows what the job
+        needs, what is available and how much running jobs hold, in credits (`*_cents`) and dollars (`*_usd`), plus
+        `shortfall_cents` / `shortfall_usd` and `top_up_url`: the link where the person adds credits to the account the
+        job would have billed (it signs them in, then opens the top-up with the shortfall filled in). Give that link to
+        the person, then send the job again. Credits held by running jobs are mostly spent when those jobs finish (each
+        frees only what it did not use), so waiting seldom covers the job: check the balance again after they finish, or
+        top up the shortfall to run it now. A service account gets no link.
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
           examples:
-            insufficient:
+            short:
+              summary: The balance is short; top_up_url adds the shortfall
               value:
                 error:
                   code: insufficient_balance
-                  message: Insufficient balance to run this job
+                  message: Needs 212 credits; 150 available
+                  details:
+                    needed_cents: 212
+                    needed_usd: 2.12
+                    available_cents: 150
+                    available_usd: 1.5
+                    reserved_cents: 0
+                    reserved_usd: 0
+                    total_cents: 150
+                    total_usd: 1.5
+                    held_jobs: 0
+                    shortfall_cents: 62
+                    shortfall_usd: 0.62
+                    top_up_url: https://varg.ai/dashboard?topup=1&amount=62&team=personal
+                    job_id: job_a1b2c3d4e5f6
+            held:
+              summary: Running jobs hold most of the balance; they will spend it, so the link adds the shortfall
+              value:
+                error:
+                  code: insufficient_balance
+                  message: Needs 120 credits; 40 available right now (300 on hold for 2 running jobs)
                   details:
                     needed_cents: 120
+                    needed_usd: 1.2
                     available_cents: 40
+                    available_usd: 0.4
                     reserved_cents: 300
+                    reserved_usd: 3
                     total_cents: 340
+                    total_usd: 3.4
                     held_jobs: 2
+                    shortfall_cents: 80
+                    shortfall_usd: 0.8
+                    top_up_url: https://varg.ai/dashboard?topup=1&amount=80&team=personal
                     job_id: job_a1b2c3d4e5f6
     RateLimited:
-      description: Rate limit exceeded (sliding window per API key)
+      description: Rate limit exceeded (sliding one-minute window per API key, or per IP without one)
       headers:
         Retry-After:
           schema:
