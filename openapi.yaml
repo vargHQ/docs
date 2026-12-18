@@ -92,7 +92,12 @@ paths:
         `nano_banana_pro/edit`) and image upscaling (`clarity_upscaler`,
         `aura_sr`, `topaz`, ...).
 
-        Returns `202` with a queued job. Poll `GET /jobs/{id}` until `completed`.
+        **Reading the result.** The response is a job, not the file. Read it
+        with `GET /jobs/{id}?wait=30` until `status` is `completed`; the
+        file's URL is then `output.outputs[0].url`. Send an `Idempotency-Key`
+        header, so a request sent again after a timeout or a 5xx returns the
+        same job and is not charged twice. Complete scripts for Node.js,
+        Python and curl: https://docs.varg.ai/api/recipes
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/WorkspaceId"
@@ -174,6 +179,13 @@ paths:
         When `files` contains an image and the model has an image-to-video
         variant, varg routes to it automatically — same model family, never
         substituted.
+
+        **Reading the result.** The response is a job, not the file. Read it
+        with `GET /jobs/{id}?wait=30` until `status` is `completed`; the
+        file's URL is then `output.outputs[0].url`. Send an `Idempotency-Key`
+        header, so a request sent again after a timeout or a 5xx returns the
+        same job and is not charged twice. Complete scripts for Node.js,
+        Python and curl: https://docs.varg.ai/api/recipes
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/WorkspaceId"
@@ -319,7 +331,15 @@ paths:
       tags: [Generation]
       operationId: createSpeech
       summary: Generate speech (TTS)
-      description: Convert text to speech. ElevenLabs models (`eleven_v3`, `eleven_turbo_v2_5`, `eleven_multilingual_v2`, ...).
+      description: |
+        Convert text to speech. ElevenLabs models (`eleven_v3`, `eleven_turbo_v2_5`, `eleven_multilingual_v2`, ...).
+
+        **Reading the result.** The response is a job, not the file. Read it
+        with `GET /jobs/{id}?wait=30` until `status` is `completed`; the
+        file's URL is then `output.outputs[0].url`. Send an `Idempotency-Key`
+        header, so a request sent again after a timeout or a 5xx returns the
+        same job and is not charged twice. Complete scripts for Node.js,
+        Python and curl: https://docs.varg.ai/api/recipes
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/WorkspaceId"
@@ -371,7 +391,15 @@ paths:
       tags: [Generation]
       operationId: createMusic
       summary: Generate music
-      description: Generate a music track from a text prompt (`music_v1`, `eleven_music`).
+      description: |
+        Generate a music track from a text prompt (`music_v1`, `eleven_music`).
+
+        **Reading the result.** The response is a job, not the file. Read it
+        with `GET /jobs/{id}?wait=30` until `status` is `completed`; the
+        file's URL is then `output.outputs[0].url`. Send an `Idempotency-Key`
+        header, so a request sent again after a timeout or a 5xx returns the
+        same job and is not charged twice. Complete scripts for Node.js,
+        Python and curl: https://docs.varg.ai/api/recipes
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/WorkspaceId"
@@ -497,6 +525,11 @@ paths:
         Generic commands use placeholder references, e.g.
         `-i {{in_1}} -t 5 {{out_1}}` with `input_files` mapping `in_1` to a URL
         and `output_files` mapping `out_1` to an output filename.
+
+        **Reading the result.** The response is a job, not the file. Read it
+        with `GET /jobs/{id}?wait=30` until `status` is `completed`; the
+        file's URL is then `output.outputs[0].url`. A script that generates a
+        video and trims it: https://docs.varg.ai/api/recipes
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/WorkspaceId"
@@ -858,7 +891,7 @@ paths:
           schema:
             type: string
             example: video
-          description: Only models of this tool (`image`, `video`, `speech`, ...).
+          description: Only models of this tool (`image`, `video`, `speech`, ...). `tool_key` is accepted as another name for it.
       responses:
         "200":
           description: Model catalogue
