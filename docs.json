@@ -319,6 +319,26 @@
     {
       "source": "/models/video/sora-2",
       "destination": "/models"
+    },
+    {
+      "source": "/api/jobs",
+      "destination": "/api#job-lifecycle"
+    },
+    {
+      "source": "/api/video",
+      "destination": "/api/recipes"
+    },
+    {
+      "source": "/api/image",
+      "destination": "/api/recipes"
+    },
+    {
+      "source": "/api-reference",
+      "destination": "/api"
+    },
+    {
+      "source": "/api-reference/:slug*",
+      "destination": "/api/recipes"
     }
   ]
 }
